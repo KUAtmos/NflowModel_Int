@@ -134,6 +134,26 @@ stopifnot(
   all(direct_allocation$tN >= 0)
 )
 
+# A tiny source/target mismatch within the documented relative tolerance must
+# not be represented as negative redistribution when no pool is available.
+roundoff_allocation <- nflow_allocate_direct_excretion(
+  source = data.frame(
+    RegionCode = "C", G = "c1", tN = 100000000.001
+  ),
+  regional_total = data.frame(
+    RegionCode = "C", YEMF = 2050L, SCENARIO = "BaU", tN = 100000000
+  ),
+  pasture_allocation = data.frame(
+    RegionCode = "C", YEMF = 2050L, G = "c1", LURATIO = 1
+  )
+)
+stopifnot(
+  all(roundoff_allocation$source_tN >= 0),
+  all(roundoff_allocation$redistributed_tN >= 0),
+  all(roundoff_allocation$tN >= 0),
+  isTRUE(all.equal(sum(roundoff_allocation$tN), 100000000))
+)
+
 expect_error <- function(expression) {
   tryCatch(
     {
@@ -187,6 +207,49 @@ stopifnot(
   )),
   expect_error(nflow_allocate_direct_excretion(
     direct_source, source_exceeds_total, future_pasture
+  ))
+)
+
+nh3_livestock <- data.frame(
+  I = c(1L, 2L, 3L),
+  J = c(1L, 1L, 1L),
+  R = c("A", "A", "B"),
+  slnum = c(1L, 1L, 2L),
+  Weight = c(2, 6, 4)
+)
+nh3_group_loss <- data.frame(
+  R = c("A", "B"),
+  slnum = c(1L, 2L),
+  ManureStable = c(80, 20)
+)
+nh3_grid_map <- data.frame(
+  I = c(1L, 2L, 3L),
+  J = c(1L, 1L, 1L),
+  G = c("g1", "g2", "g3")
+)
+nh3_grid <- nflow_allocate_group_loss_to_grid(
+  livestock = nh3_livestock,
+  group_loss = nh3_group_loss,
+  grid_map = nh3_grid_map,
+  loss_column = "ManureStable",
+  output_column = "NH3_MMS_TgN_yr",
+  year = 2050L,
+  scenario = "BaU"
+)
+stopifnot(
+  identical(as.character(nh3_grid$G), c("g1", "g2", "g3")),
+  isTRUE(all.equal(nh3_grid$NH3_MMS_TgN_yr, c(20, 60, 20) / 1e9)),
+  isTRUE(all.equal(sum(nh3_grid$NH3_MMS_TgN_yr), 100 / 1e9)),
+  identical(nh3_grid$YEMF, rep(2050L, 3L)),
+  identical(nh3_grid$SCENARIO, rep("BaU", 3L)),
+  expect_error(nflow_allocate_group_loss_to_grid(
+    rbind(nh3_livestock, nh3_livestock[1, ]),
+    nh3_group_loss,
+    nh3_grid_map,
+    "ManureStable",
+    "NH3_MMS_TgN_yr",
+    2050L,
+    "BaU"
   ))
 )
 

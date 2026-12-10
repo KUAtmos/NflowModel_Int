@@ -256,6 +256,100 @@ nflow_read_body_weight_table <- function(path,
   values
 }
 
+nflow_allocate_group_loss_to_grid <- function(livestock,
+                                                group_loss,
+                                                grid_map,
+                                                loss_column,
+                                                output_column,
+                                                year,
+                                                scenario,
+                                                tolerance = 1e-10) {
+  required_livestock <- c("I", "J", "R", "slnum", "Weight")
+  required_loss <- c("R", "slnum", loss_column)
+  required_map <- c("I", "J", "G")
+  if (!all(required_livestock %in% names(livestock)) ||
+      !all(required_loss %in% names(group_loss)) ||
+      !all(required_map %in% names(grid_map))) {
+    stop("NH3 grid allocation received an input with missing columns.")
+  }
+
+  livestock <- livestock[required_livestock]
+  group_loss <- group_loss[required_loss]
+  grid_map <- unique(grid_map[required_map])
+  livestock$I <- as.integer(as.character(livestock$I))
+  livestock$J <- as.integer(as.character(livestock$J))
+  livestock$slnum <- as.integer(as.character(livestock$slnum))
+  livestock$R <- as.character(livestock$R)
+  livestock$Weight <- suppressWarnings(as.numeric(livestock$Weight))
+  group_loss$slnum <- as.integer(as.character(group_loss$slnum))
+  group_loss$R <- as.character(group_loss$R)
+  group_loss$.group_loss_kg_n <- suppressWarnings(
+    as.numeric(group_loss[[loss_column]])
+  )
+  grid_map$I <- as.integer(as.character(grid_map$I))
+  grid_map$J <- as.integer(as.character(grid_map$J))
+  grid_map$G <- as.character(grid_map$G)
+
+  if (anyDuplicated(livestock[c("I", "J", "slnum")])) {
+    stop("Livestock rows must be unique by I/J/slnum for NH3 allocation.")
+  }
+  if (anyDuplicated(group_loss[c("R", "slnum")])) {
+    stop("NH3 group losses must be unique by R/slnum.")
+  }
+  if (anyDuplicated(grid_map[c("I", "J")])) {
+    stop("NH3 grid map must be unique by I/J.")
+  }
+  if (any(!is.finite(livestock$Weight) | livestock$Weight < 0) ||
+      any(!is.finite(group_loss$.group_loss_kg_n) |
+          group_loss$.group_loss_kg_n < 0)) {
+    stop("NH3 allocation weights and group losses must be finite and non-negative.")
+  }
+
+  group_weights <- livestock |>
+    dplyr::group_by(R, slnum) |>
+    dplyr::summarise(.group_weight = sum(Weight), .groups = "drop")
+  allocation <- livestock |>
+    dplyr::left_join(group_weights, by = c("R", "slnum")) |>
+    dplyr::left_join(
+      group_loss[c("R", "slnum", ".group_loss_kg_n")],
+      by = c("R", "slnum")
+    )
+  if (any(!is.finite(allocation$.group_loss_kg_n))) {
+    stop("Every livestock R/slnum group must have an NH3 group loss.")
+  }
+  invalid_weight <- allocation$.group_loss_kg_n > 0 &
+    (!is.finite(allocation$.group_weight) | allocation$.group_weight <= 0)
+  if (any(invalid_weight)) {
+    stop("A positive NH3 group loss has no positive livestock weight.")
+  }
+  allocation$.loss_kg_n <- ifelse(
+    allocation$.group_loss_kg_n > 0,
+    allocation$.group_loss_kg_n * allocation$Weight / allocation$.group_weight,
+    0
+  )
+  allocation <- allocation |>
+    dplyr::left_join(grid_map, by = c("I", "J"))
+  if (any(allocation$.loss_kg_n > 0 & is.na(allocation$G))) {
+    stop("A positive NH3 grid loss could not be mapped to an N-flow grid.")
+  }
+
+  output <- allocation |>
+    dplyr::filter(!is.na(G)) |>
+    dplyr::group_by(G) |>
+    dplyr::summarise(.value = sum(.loss_kg_n) / 1e9, .groups = "drop")
+  expected <- sum(group_loss$.group_loss_kg_n) / 1e9
+  recovered <- sum(output$.value)
+  scale <- max(1, abs(expected))
+  if (!is.finite(recovered) || abs(recovered - expected) > tolerance * scale) {
+    stop("Grid-resolved NH3 loss failed its mass-balance check.")
+  }
+  output$YEMF <- as.integer(year)
+  output$SCENARIO <- as.character(scenario)
+  output <- output[c("G", "YEMF", "SCENARIO", ".value")]
+  names(output)[[4L]] <- output_column
+  output
+}
+
 nflow_allocate_direct_excretion <- function(source,
                                              regional_total,
                                              pasture_allocation,
@@ -450,9 +544,26 @@ nflow_allocate_direct_excretion <- function(source,
     dplyr::group_by(RegionCode, YEMF, SCENARIO) |>
     dplyr::mutate(
       mass_residual_tN = dplyr::first(regional_total_tN) - sum(tN),
-      correction_row = dplyr::row_number() == which.max(allocation_ratio),
-      redistributed_tN = redistributed_tN +
-        dplyr::if_else(correction_row, mass_residual_tN, 0),
+      # A regional source total can exceed its independently calculated target
+      # by a very small amount that is still inside the relative tolerance
+      # checked above. When the redistribution pool is zero, assigning the
+      # whole negative round-off residual to redistributed_tN would create a
+      # physically meaningless negative component. Apply a negative residual
+      # to redistribution only up to the amount available there, then absorb
+      # any remainder in the largest allocated row's retained source.
+      correction_row = dplyr::row_number() == which.max(tN),
+      redistributed_correction_tN = dplyr::if_else(
+        correction_row,
+        pmax(mass_residual_tN, -redistributed_tN),
+        0
+      ),
+      source_correction_tN = dplyr::if_else(
+        correction_row,
+        mass_residual_tN - redistributed_correction_tN,
+        0
+      ),
+      redistributed_tN = redistributed_tN + redistributed_correction_tN,
+      source_tN = source_tN + source_correction_tN,
       tN = source_tN + redistributed_tN
     ) |>
     dplyr::ungroup()
@@ -472,9 +583,28 @@ nflow_allocate_direct_excretion <- function(source,
   )) {
     stop("Direct-excretion allocation failed the regional mass-balance check.")
   }
-  if (any(allocation$tN < -tolerance) ||
-      any(allocation$redistributed_tN < -tolerance)) {
-    stop("Direct-excretion allocation produced a negative value.")
+  negative_rows <- allocation |>
+    dplyr::filter(
+      source_tN < -tolerance |
+        redistributed_tN < -tolerance |
+        tN < -tolerance
+    )
+  if (nrow(negative_rows) > 0L) {
+    negative_row <- negative_rows |>
+      dplyr::mutate(min_component_tN = pmin(source_tN, redistributed_tN, tN)) |>
+      dplyr::arrange(min_component_tN) |>
+      dplyr::slice(1L)
+    stop(
+      "Direct-excretion allocation produced a negative value: ",
+      "RegionCode=", negative_row$RegionCode,
+      ", YEMF=", negative_row$YEMF,
+      ", G=", negative_row$G,
+      ", source_tN=", format(negative_row$source_tN, digits = 16),
+      ", redistributed_tN=",
+      format(negative_row$redistributed_tN, digits = 16),
+      ", tN=", format(negative_row$tN, digits = 16),
+      "."
+    )
   }
 
   allocation |>

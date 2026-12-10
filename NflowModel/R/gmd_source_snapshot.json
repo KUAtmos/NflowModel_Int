@@ -1,0 +1,138 @@
+{
+  "snapshot_date": "2026-12-10",
+  "source": "NflowModel_Int_0",
+  "scope": "Standalone GMD workflow sharing the native NflowModel and VISIToRN directories; see NflowModel/scenario/SOURCE_SNAPSHOT.json for the coupled and scenario workflow.",
+  "updates": [
+    {
+      "date": "2026-12-10",
+      "base_snapshot": "2026-10-28",
+      "scope": "Two regional NH3 plotting scripts only. Resolve the non-_No AIM-Hub input and validate complete, unique, finite and nonnegative values for the mapped regions in 2010 and 2020. No agricultural or routing equations or GMD launcher stages were changed.",
+      "packaging": "Before native-layout consolidation the root and coupled workflows had separate plotting copies."
+    },
+    {
+      "date": "2026-12-10",
+      "scope": "The standalone and coupled workflows now share the same model files and the live cluster's plot sources. The original four-stage GMD launcher and non-_No GMD scenarios are retained. The source and packaged hashes below describe this checkout, not an earlier paper release."
+    }
+  ],
+  "gmd_scenarios": [
+    "SSP2_BaU_NoCC",
+    "SSP2_500C_CACN_NoCC"
+  ],
+  "routing_parameters": [
+    940.7691253,
+    12.04265895,
+    2.959583837
+  ],
+  "packaging_changes": [
+    "VISIToRN_input.r reads GAMS_DIR instead of machine-specific installation paths.",
+    "The launcher uses Visualization_Nmodel_newstyle.r and Deco2.R, creates output directories, and exports both existing single-case decomposition plots in addition to the combined plot.",
+    "Some unchanged tracked text files use Windows line endings."
+  ],
+  "files": [
+    {
+      "path": "NflowModel/R/Deco.R",
+      "source_sha256": "240fcd90dedc653d719a2682a455c216845497e711fd19bfb550ddea93c00e2d",
+      "packaged_sha256": "36ad22e1566479acefebd62d8e91935fd4b1cc6982852ca45a208c951439f286"
+    },
+    {
+      "path": "NflowModel/R/Deco2.R",
+      "source_sha256": "18d969713069360a17ba5533e3113fe013b43d728c8c29f137b7c42dd40e5d82",
+      "packaged_sha256": "34696c2a95d2042de58bda0092021490d6fa4d9e54bdea2c58a67d24e9f076f1"
+    },
+    {
+      "path": "NflowModel/R/grid_emissions_csv.R",
+      "source_sha256": "e22754bd876ebcf994e22599a0da8c18c9c4c50fadf985e384e2d4720cd801bc",
+      "packaged_sha256": "7e3a3c032af614d1782251e71b2c8febcbcbc6ca1bd9c14eadd9983313e271c7"
+    },
+    {
+      "path": "NflowModel/R/input_data_config.R",
+      "source_sha256": "49ce4c1e0ed8d19cbd26a9467a52358059a624635dd28a502c969b37bf12744f",
+      "packaged_sha256": "49ce4c1e0ed8d19cbd26a9467a52358059a624635dd28a502c969b37bf12744f"
+    },
+    {
+      "path": "NflowModel/R/Make_Result_csv.r",
+      "source_sha256": "f0fd6df0b57169981c001a6a978b08b994859aa0a4c851dc275c52a6b680e181",
+      "packaged_sha256": "95751935f958274f9a3a2c5dda892320e47c2e4e16f1c7b8b7d3205c59e845fe"
+    },
+    {
+      "path": "NflowModel/R/manure_future_helpers.R",
+      "source_sha256": "2204800215ca4274d50d3e8229e02686f5b2d14448409cf4d33582e638dae514",
+      "packaged_sha256": "2204800215ca4274d50d3e8229e02686f5b2d14448409cf4d33582e638dae514"
+    },
+    {
+      "path": "NflowModel/R/RawDataProcess.R",
+      "source_sha256": "2489006aa3e1722aa955278c6f72384d29c4f4228f9aabc0c506558efcd86609",
+      "packaged_sha256": "dca5d01082aae7cde164f8e6908b9a67c0239e0d46a1c31d9ee8bc9d92dc04d2"
+    },
+    {
+      "path": "NflowModel/R/test_manure_future_helpers.R",
+      "source_sha256": "370de0c4b19d8c2352e1ec2eeefca853d3474813dfc61bd3f242387b66a9844a",
+      "packaged_sha256": "370de0c4b19d8c2352e1ec2eeefca853d3474813dfc61bd3f242387b66a9844a"
+    },
+    {
+      "path": "NflowModel/R/test_outgas_agriculture_nh3.R",
+      "source_sha256": "35561e80553ef8a80a9b666c333e52eefc24478a58ca6d6c3c31b01080433b22",
+      "packaged_sha256": "35561e80553ef8a80a9b666c333e52eefc24478a58ca6d6c3c31b01080433b22"
+    },
+    {
+      "path": "NflowModel/R/test_visitorn_gdx_schema.R",
+      "source_sha256": "e690346dd5d9b7a55febc5d177d7b95ab84f2c870335bf67562e5b65db7aeff5",
+      "packaged_sha256": "e690346dd5d9b7a55febc5d177d7b95ab84f2c870335bf67562e5b65db7aeff5"
+    },
+    {
+      "path": "NflowModel/R/VISIToRN_input.r",
+      "source_sha256": "48ca0d2f4a653072152ea2b50327f73ad9dfc3a3efc79eac66311d74c1d8a7b7",
+      "packaged_sha256": "55c2e9ed0f7e98beed8f33e586d6a128c7531327abba833f5af275ec06e968e8"
+    },
+    {
+      "path": "NflowModel/R/Visualization_Nmodel_newstyle.r",
+      "source_sha256": "83c8bc5ad3b8d9ae9cdacad25b6f87db617d6b15786ca2724a08241f7db423c7",
+      "packaged_sha256": "83c8bc5ad3b8d9ae9cdacad25b6f87db617d6b15786ca2724a08241f7db423c7"
+    },
+    {
+      "path": "NflowModel/R/Visualization_Nmodel.r",
+      "source_sha256": "de86e6fadc31fbdec1a29da79943f063b2a992ab65b78b059059eb6967f17850",
+      "packaged_sha256": "de86e6fadc31fbdec1a29da79943f063b2a992ab65b78b059059eb6967f17850"
+    },
+    {
+      "path": "VISIToRN/Demo_VISIToRN.R",
+      "source_sha256": "810f82c2e0952f0159f6c3f5590168e726e09d05f060a9c96cbde862a8955f61",
+      "packaged_sha256": "ba91b7e14db058cc3c82ae0dfe926aaad0959000fa964e5210e1abd4e895fa71"
+    },
+    {
+      "path": "VISIToRN/Nflow_nc2array.r",
+      "source_sha256": "98493ce9c8bd3f84927388c890f39062b88a9a9ce034d7be8a392209733f1372",
+      "packaged_sha256": "49a4ce9a333b78cf9607cc202a5f314817da57717a6760ff1470b78e612cb9fc"
+    },
+    {
+      "path": "VISIToRN/Run_VISIToRN_MCMC.R",
+      "source_sha256": "6b50c4fd36e22deccb08c6bb519674e09d09bffbe50c8d0595c68961b777a254",
+      "packaged_sha256": "6b50c4fd36e22deccb08c6bb519674e09d09bffbe50c8d0595c68961b777a254"
+    },
+    {
+      "path": "VISIToRN/Run_VISIToRN_MCMC2_reconstructed.R",
+      "source_sha256": "6e726f1e86a1ccf7c7bac64a36e8b5f7944422213d1bcc99785d013f22694029",
+      "packaged_sha256": "6e726f1e86a1ccf7c7bac64a36e8b5f7944422213d1bcc99785d013f22694029"
+    },
+    {
+      "path": "VISIToRN/Run_VISIToRN_MCMC2.R",
+      "source_sha256": "6b50c4fd36e22deccb08c6bb519674e09d09bffbe50c8d0595c68961b777a254",
+      "packaged_sha256": "6b50c4fd36e22deccb08c6bb519674e09d09bffbe50c8d0595c68961b777a254"
+    },
+    {
+      "path": "VISIToRN/Run_VISIToRN.r",
+      "source_sha256": "6dc2b6251f7cda1bae2d8bf66c624d047a7db8fad9b15ed8671fc4cf1995b01c",
+      "packaged_sha256": "6d2207cc10b1fc6c01b7c045ec082df586ba09a1c029fa2c085d80edb13e162c"
+    },
+    {
+      "path": "VISIToRN/safe_save_rdata.R",
+      "source_sha256": "cfd6b2ecd5418becd0ac688348b41b39626c49f983ae942d2dcae9a66ae9eac4",
+      "packaged_sha256": "cfd6b2ecd5418becd0ac688348b41b39626c49f983ae942d2dcae9a66ae9eac4"
+    },
+    {
+      "path": "VISIToRN/VISIToRN_func.R",
+      "source_sha256": "8d9a81884013654589cb411dc3889b2564cdc31b2f3998a7dd1600b3fc93a5cb",
+      "packaged_sha256": "0c09c1c59495a98f276f9164b9ac1f959b30d2166ed657a858612416065371a1"
+    }
+  ]
+}

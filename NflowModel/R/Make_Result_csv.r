@@ -876,7 +876,19 @@ run_rawdataprocess_once <- function(scenario_label,
   env$SCENARIOset <- scenario_set
   env$YEAR <- as.character(year)
 
+  source("grid_emissions_csv.R", local = environment())
   sys.source("RawDataProcess.R", envir = env)
+
+  export_id <- if (scenario_set == BASE_SCENARIOset) "gmd_baseline" else "gmd_500c"
+  # 2020 is still calculated for the existing historical figures.
+  if (as.integer(year) %in% c(2010L, 2030L, 2050L, 2100L)) {
+    nflow_export_grid_emissions(
+      env, year, scenario_set, export_id,
+      file.path("../output/grid_emissions", export_id),
+      scenario_label = if (export_id == "gmd_baseline") "GMD Baseline" else "GMD 500C",
+      save_source = TRUE
+    )
+  }
 
   save_manure_diagnostics(
     env = env,

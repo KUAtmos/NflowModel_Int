@@ -1,0 +1,8 @@
+#!/bin/bash
+#PBS -S /bin/bash
+#PBS -j oe
+# The submission front-end passes the exact settings bytes and the PBS resources.
+# Parameters must not be reread from the editable file after the job has queued.
+set -eu
+: "${NFLOW_MODEL_ROOT:?Submit with bash run_coupled.sh submit}"
+exec bash "$NFLOW_MODEL_ROOT/NflowModel/coupled/run_coupled.sh" batch

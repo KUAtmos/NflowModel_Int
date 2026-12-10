@@ -5,8 +5,10 @@
 .Ruserdata
 
 # Generated figures, tables, logs, and completion records
-NflowModel/output/
-VISIToRN/output/
+/NflowModel/output/*
+!/NflowModel/output/.gitkeep
+/VISIToRN/output/*
+!/VISIToRN/output/.gitkeep
 NflowModel/Shell/*.out
 NflowModel/Shell/*.err
 NflowModel/Shell/log.txt
@@ -26,6 +28,7 @@ VISIToRN/Data_pd/df_basin_*
 
 # Large external inputs that must be distributed outside Git
 NflowModel/data/livdis_*.nc
+NflowModel/data/result_*.gdx
 NflowModel/data/results_*.gdx
 NflowModel/data/socref.tif
 VISIToRN/results_*.gdx
@@ -36,6 +39,9 @@ VISIToRN/luh2_state_*.txt
 **/backup*/
 pre_manure_update_*/
 *.pre_*
+# Native historical R entry points kept alongside their current versions.
+!/NflowModel/R/Make_Result_csv.pre_species_newstyle_20260902.r
+!/NflowModel/R/run_gmd_manure_only.pre_species_newstyle_20260902.R
 *.bak
 NflowModel/Shell/psubjob_*node*.sh
 NflowModel/Shell/run_*node*.sh
@@ -44,11 +50,25 @@ NflowModel/Shell/run_gmd_manure_only.sh
 NflowModel/Shell/psubjob_nflow_replot_only.sh
 NflowModel/Shell/run_nflow_replot_only.sh
 
-# Independent multi-scenario run workspaces and generated products
-scenario_workflow/NflowModel/data/
-scenario_workflow/NflowModel/output/
-scenario_workflow/VISIToRN/Data_pd/
-scenario_workflow/VISIToRN/output/
-scenario_workflow/VISIToRN/visit_*.nc
-scenario_workflow/logs/
+# Scratch / job artifacts; scenario workflows now run from the native model tree.
+*.o[0-9]*
+*.e[0-9]*
+/NflowModel/data/ap8_20261113/livdis_*.nc
+/NflowModel/data/ap8_20261113/result_*.gdx
+/VISIToRN/Data_pd/natural_by_landuse/
+/VISIToRN/Data_pd/scenarios/
 __pycache__/
+
+# Generated artifacts excluded from the publication snapshot.
+VISIToRN/Data_pd/VISITuptake_*.rdat
+VISIToRN/Data_pd/df_Nload_differential_*
+VISIToRN/*.eps
+NflowModel/Shell/nitrogen.sh
+NflowModel/Shell/psubjob.sh
+**/Rplots.pdf
+VISIToRN/N-deposition.dat
+
+# Local installation records, not inputs to either model workflow.
+/NflowModel/data/PLUM_INPUT_VERSION.json
+/NflowModel/data/PLUM_LIVESTOCK_INSTALL_20261006.json
+/NflowModel/data/ap8_20261113/provenance.json

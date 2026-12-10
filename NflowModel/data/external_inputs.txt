@@ -1,0 +1,68 @@
+# External model data: filenames relative to the repository root.
+# These files exceed 100 MiB per file and are not distributed in ordinary Git.
+# Request the processed files for your suite from the study authors; see the root README.
+# Do not install every group: older experiments are listed only to identify them.
+
+# Other registered AIM-PLUM scenarios (not required by the two default suites)
+NflowModel/data/livdis_SSP2_500C_2020NDC_DEMFWR_No.nc
+NflowModel/data/livdis_SSP2_500C_2020NDC_NoCC_No.nc
+NflowModel/data/livdis_SSP2_500C_CACN_DEMFWR_No.nc
+NflowModel/data/livdis_SSP2_500C_CACN_NoCC_No.nc
+NflowModel/data/livdis_SSP2_BaU_DEMFWR_No.nc
+NflowModel/data/result_SSP2_500C_2020NDC_DEMFWR_No.gdx
+NflowModel/data/result_SSP2_500C_2020NDC_NoCC_No.gdx
+NflowModel/data/result_SSP2_500C_CACN_DEMFWR_No.gdx
+NflowModel/data/result_SSP2_500C_CACN_NoCC_No.gdx
+NflowModel/data/result_SSP2_BaU_DEMFWR_No.gdx
+
+# GMD: AIM-PLUM land use and livestock density
+NflowModel/data/livdis_SSP2_500C_CACN_NoCC.nc
+NflowModel/data/livdis_SSP2_BaU_NoCC.nc
+NflowModel/data/results_SSP2_500C_CACN_NoCC.gdx
+NflowModel/data/results_SSP2_BaU_NoCC.gdx
+
+# Matrix16: AIM-PLUM for the shared 2010 reference
+NflowModel/data/livdis_SSP2_BaU_NoCC_No.nc
+NflowModel/data/result_SSP2_BaU_NoCC_No.gdx
+
+# Optional soil preprocessing: source soil organic carbon raster
+NflowModel/data/socref.tif
+
+# Matrix16: future AIM-PLUM land use and livestock density
+NflowModel/data/ap8_20261113/livdis_SSP2_500C_2020NDC_DEMFWR_No_APCLE.nc
+NflowModel/data/ap8_20261113/livdis_SSP2_500C_2020NDC_DEMFWR_No_APMTFR.nc
+NflowModel/data/ap8_20261113/livdis_SSP2_500C_2020NDC_NoCC_No_APCLE.nc
+NflowModel/data/ap8_20261113/livdis_SSP2_500C_2020NDC_NoCC_No_APMTFR.nc
+NflowModel/data/ap8_20261113/livdis_SSP2_BaU_DEMFWR_No_APCLE.nc
+NflowModel/data/ap8_20261113/livdis_SSP2_BaU_DEMFWR_No_APMTFR.nc
+NflowModel/data/ap8_20261113/livdis_SSP2_BaU_NoCC_No_APCLE.nc
+NflowModel/data/ap8_20261113/livdis_SSP2_BaU_NoCC_No_APMTFR.nc
+NflowModel/data/ap8_20261113/result_SSP2_500C_2020NDC_DEMFWR_No_APCLE.gdx
+NflowModel/data/ap8_20261113/result_SSP2_500C_2020NDC_DEMFWR_No_APMTFR.gdx
+NflowModel/data/ap8_20261113/result_SSP2_500C_2020NDC_NoCC_No_APCLE.gdx
+NflowModel/data/ap8_20261113/result_SSP2_500C_2020NDC_NoCC_No_APMTFR.gdx
+NflowModel/data/ap8_20261113/result_SSP2_BaU_DEMFWR_No_APCLE.gdx
+NflowModel/data/ap8_20261113/result_SSP2_BaU_DEMFWR_No_APMTFR.gdx
+NflowModel/data/ap8_20261113/result_SSP2_BaU_NoCC_No_APCLE.gdx
+NflowModel/data/ap8_20261113/result_SSP2_BaU_NoCC_No_APMTFR.gdx
+
+# Historical land-use preprocessing (not required by the two default suites)
+VISIToRN/luh2_state_1850-2020.txt
+
+# Standalone GMD river scripts: copies of the same historical PLUM land-use grids
+VISIToRN/results_SSP2_500C_CACN_NoCC.gdx
+VISIToRN/results_SSP2_BaU_NoCC.gdx
+
+# Older VISIT experiments (not required by the two default suites)
+VISIToRN/visit_20250625_atmosclus_TEST_fNleach.nc
+VISIToRN/visit_20250625_atmosclus_TEST_fNleach_agronly.nc
+VISIToRN/visit_20250625_atmosclus_TEST_fNleach_agronly_visitLU.nc
+VISIToRN/visit_20250625_atmosclus_TEST_fNleach_natonly.nc
+VISIToRN/visit_20250625_atmosclus_TEST_fNleach_natonly_visitLU.nc
+VISIToRN/visit_20250820_atmosclus_geos_TEST_fNleach.nc
+VISIToRN/visit_20250820_atmosclus_geos_TEST_fNleach_agronly.nc
+VISIToRN/visit_20250820_atmosclus_geos_TEST_fNleach_natonly.nc
+
+# Coupled VISIToRN: NMIP3 leaching (natural land for both suites; agricultural land also for GMD)
+VISIToRN/visit_20260311_atmosclus_NMIP3_TEST_fNleach_agronly.nc
+VISIToRN/visit_20260311_atmosclus_NMIP3_TEST_fNleach_natonly.nc

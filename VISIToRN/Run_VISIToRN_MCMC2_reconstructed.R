@@ -19,33 +19,91 @@
 # User settings
 # =========================================================
 
-script_dir <- getwd()
+script_argument <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+script_dir <- if (length(script_argument) == 1L) {
+  dirname(normalizePath(
+    sub("^--file=", "", script_argument),
+    winslash = "/",
+    mustWork = TRUE
+  ))
+} else {
+  normalizePath(getwd(), winslash = "/", mustWork = TRUE)
+}
+setwd(script_dir)
+
 data_dir  <- file.path(script_dir, "Data_pd")
 demo_file <- file.path(script_dir, "Demo_VISIToRN.R")
 visiTorn_func_file <- file.path(script_dir, "VISIToRN_func.R")
 
 NMIP3 <- TRUE
 
+read_env_flag <- function(name, default) {
+  value <- tolower(Sys.getenv(name, unset = if (default) "true" else "false"))
+  if (!value %in% c("1", "0", "true", "false", "yes", "no")) {
+    stop("Invalid logical environment variable ", name, ": ", value)
+  }
+  value %in% c("1", "true", "yes")
+}
+
+read_env_integer <- function(name, default) {
+  value <- suppressWarnings(as.integer(Sys.getenv(name, unset = as.character(default))))
+  if (length(value) != 1L || is.na(value)) {
+    stop("Invalid integer environment variable ", name)
+  }
+  value
+}
+
 # Main switches
-RUN_MCMC <- TRUE          # TRUE: run 3 chains; FALSE: analyze existing RDS files only
-ANALYZE_RESULTS <- TRUE   # TRUE: calculate R-hat, histograms, trace plots, summaries
+RUN_MCMC <- read_env_flag("MCMC_RUN", TRUE)
+ANALYZE_RESULTS <- read_env_flag("MCMC_ANALYZE_RESULTS", TRUE)
 
 # MCMC settings
-OUT_PREFIX <- "260601MCMC_logdiff"
-ITER <- 10000
-BURNIN <- 5000
-THIN <- 1
-SAVE_EVERY <- 100
+RUN_LABEL <- Sys.getenv(
+  "MCMC_RUN_LABEL",
+  unset = "mcmc2_manure_update_20260903"
+)
+if (!grepl("^[A-Za-z0-9_.-]+$", RUN_LABEL)) {
+  stop("MCMC_RUN_LABEL contains unsafe characters: ", RUN_LABEL)
+}
+
+output_dir <- file.path(script_dir, "output", "MCMC", RUN_LABEL)
+dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
+
+OUT_PREFIX <- file.path(output_dir, RUN_LABEL)
+ITER <- read_env_integer("MCMC_ITER", 10000)
+BURNIN <- read_env_integer("MCMC_BURNIN", 5000)
+THIN <- read_env_integer("MCMC_THIN", 1)
+SAVE_EVERY <- read_env_integer("MCMC_SAVE_EVERY", 100)
 YEAR <- 2010
 IS_MIT <- FALSE
 
+if (ITER < 2L || BURNIN < 0L || BURNIN >= ITER || THIN < 1L || SAVE_EVERY < 1L) {
+  stop(
+    "Invalid MCMC settings: ITER=", ITER,
+    ", BURNIN=", BURNIN,
+    ", THIN=", THIN,
+    ", SAVE_EVERY=", SAVE_EVERY
+  )
+}
+
 # If TRUE, include Hastings correction for multiplicative proposals.
 # Set FALSE if you want to reproduce the previous uncorrected Metropolis runs exactly.
-USE_HASTINGS_CORRECTION <- FALSE
+USE_HASTINGS_CORRECTION <- read_env_flag("MCMC_USE_HASTINGS", TRUE)
 
 # Figure output
-fig_dir <- "MCMC_figures"
+fig_dir <- file.path(output_dir, "figures")
 dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+
+cat(
+  "MCMC2 settings:\n",
+  "  run label: ", RUN_LABEL, "\n",
+  "  output: ", output_dir, "\n",
+  "  iterations: ", ITER, "\n",
+  "  burn-in: ", BURNIN, "\n",
+  "  thin: ", THIN, "\n",
+  "  Hastings correction: ", USE_HASTINGS_CORRECTION, "\n",
+  sep = ""
+)
 
 # Safer PNG output on Linux/HPC
 options(bitmapType = "cairo")
@@ -75,14 +133,41 @@ load(file.path(data_dir, "HumanN_future.rdat"), envir = .GlobalEnv)
 load(file.path(data_dir, "dat_tas.rdat"), envir = .GlobalEnv)
 load(file.path(data_dir, "dat_dir.rdat"), envir = .GlobalEnv)
 
-# VISIT nitrogen leaching inputs
-load(file.path(data_dir, "VISITnl_2010_NMIP3.rdat"), envir = .GlobalEnv)
-load(file.path(data_dir, "VISITnl_2030_NMIP3.rdat"), envir = .GlobalEnv)
-load(file.path(data_dir, "VISITnl_2050_NMIP3.rdat"), envir = .GlobalEnv)
-load(file.path(data_dir, "VISITnl_2100_NMIP3.rdat"), envir = .GlobalEnv)
-load(file.path(data_dir, "VISITnl_2030mit_NMIP3.rdat"), envir = .GlobalEnv)
-load(file.path(data_dir, "VISITnl_2050mit_NMIP3.rdat"), envir = .GlobalEnv)
-load(file.path(data_dir, "VISITnl_2100mit_NMIP3.rdat"), envir = .GlobalEnv)
+# Calibration uses the updated baseline 2010 leaching array only. Future
+# arrays are not needed until the calibrated parameters are applied.
+leaching_array_file <- file.path(data_dir, "VISITnl_2010_NMIP3.rdat")
+load(leaching_array_file, envir = .GlobalEnv)
+
+if (!exists("VISITnl_2010_NMIP3", envir = .GlobalEnv, inherits = FALSE)) {
+  stop("VISITnl_2010_NMIP3 was not found in ", leaching_array_file)
+}
+
+leaching_array <- get("VISITnl_2010_NMIP3", envir = .GlobalEnv)
+if (!identical(dim(leaching_array), c(720L, 360L, 12L))) {
+  stop(
+    "Unexpected VISITnl_2010_NMIP3 dimensions: ",
+    paste(dim(leaching_array), collapse = " x ")
+  )
+}
+if (any(!is.finite(leaching_array)) || any(leaching_array < 0)) {
+  stop("VISITnl_2010_NMIP3 contains non-finite or negative values.")
+}
+
+leaching_file_info <- file.info(leaching_array_file)
+write.csv(
+  data.frame(
+    file = normalizePath(leaching_array_file, winslash = "/", mustWork = TRUE),
+    modified = format(leaching_file_info$mtime, tz = "Asia/Tokyo"),
+    size_bytes = leaching_file_info$size,
+    md5 = unname(tools::md5sum(leaching_array_file)),
+    array_sum_kg_N_day = sum(leaching_array),
+    array_min_kg_N_day = min(leaching_array),
+    array_max_kg_N_day = max(leaching_array)
+  ),
+  file.path(output_dir, "MCMC_leaching_input_metadata.csv"),
+  row.names = FALSE
+)
+rm(leaching_array)
 
 rivnum_values <- scan("rivnum05.asc", what = numeric(), quiet = TRUE)
 rivnum_matrix <- matrix(rivnum_values, ncol = 720, nrow = 360, byrow = TRUE)
@@ -590,7 +675,11 @@ analyze_mcmc_fits <- function(fits) {
   )
 
   print(best_each_chain)
-  write.csv(best_each_chain, "MCMC_best_each_chain.csv", row.names = FALSE)
+  write.csv(
+    best_each_chain,
+    file.path(output_dir, "MCMC_best_each_chain.csv"),
+    row.names = FALSE
+  )
 
   best_mean <- best_each_chain %>%
     summarise(
@@ -601,7 +690,11 @@ analyze_mcmc_fits <- function(fits) {
     )
 
   print(best_mean)
-  write.csv(best_mean, "MCMC_best_mean.csv", row.names = FALSE)
+  write.csv(
+    best_mean,
+    file.path(output_dir, "MCMC_best_mean.csv"),
+    row.names = FALSE
+  )
 
   ParFit_final <- c(
     Vmax = best_mean$Vmax,
@@ -610,6 +703,7 @@ analyze_mcmc_fits <- function(fits) {
   )
 
   print(ParFit_final)
+  saveRDS(ParFit_final, file.path(output_dir, "ParFit_final.rds"))
 
   # ---------------------------------------------------------
   # Combine posterior samples
@@ -628,7 +722,11 @@ analyze_mcmc_fits <- function(fits) {
       logSigma = log(sigma)
     )
 
-  write.csv(post_each_chain, "MCMC_posterior_all_chains.csv", row.names = FALSE)
+  write.csv(
+    post_each_chain,
+    file.path(output_dir, "MCMC_posterior_all_chains.csv"),
+    row.names = FALSE
+  )
 
   posterior_summary_each_chain <- post_each_chain %>%
     group_by(chain) %>%
@@ -649,7 +747,11 @@ analyze_mcmc_fits <- function(fits) {
     )
 
   print(posterior_summary_each_chain)
-  write.csv(posterior_summary_each_chain, "MCMC_posterior_summary_each_chain.csv", row.names = FALSE)
+  write.csv(
+    posterior_summary_each_chain,
+    file.path(output_dir, "MCMC_posterior_summary_each_chain.csv"),
+    row.names = FALSE
+  )
 
   posterior_summary_all <- post_each_chain %>%
     summarise(
@@ -668,7 +770,11 @@ analyze_mcmc_fits <- function(fits) {
     )
 
   print(posterior_summary_all)
-  write.csv(posterior_summary_all, "MCMC_posterior_summary_all.csv", row.names = FALSE)
+  write.csv(
+    posterior_summary_all,
+    file.path(output_dir, "MCMC_posterior_summary_all.csv"),
+    row.names = FALSE
+  )
 
   # ---------------------------------------------------------
   # R-hat and ESS
@@ -703,7 +809,11 @@ analyze_mcmc_fits <- function(fits) {
   )
 
   print(rhat_table)
-  write.csv(rhat_table, "MCMC_Rhat.csv", row.names = FALSE)
+  write.csv(
+    rhat_table,
+    file.path(output_dir, "MCMC_Rhat.csv"),
+    row.names = FALSE
+  )
 
   ess <- coda::effectiveSize(mcmc_chains)
   ess_table <- data.frame(
@@ -712,7 +822,11 @@ analyze_mcmc_fits <- function(fits) {
   )
 
   print(ess_table)
-  write.csv(ess_table, "MCMC_ESS.csv", row.names = FALSE)
+  write.csv(
+    ess_table,
+    file.path(output_dir, "MCMC_ESS.csv"),
+    row.names = FALSE
+  )
 
   accept_table <- data.frame(
     chain = seq_along(fits),
@@ -720,7 +834,11 @@ analyze_mcmc_fits <- function(fits) {
   )
 
   print(accept_table)
-  write.csv(accept_table, "MCMC_accept_rate.csv", row.names = FALSE)
+  write.csv(
+    accept_table,
+    file.path(output_dir, "MCMC_accept_rate.csv"),
+    row.names = FALSE
+  )
 
   # ---------------------------------------------------------
   # Histograms
@@ -790,7 +908,7 @@ analyze_mcmc_fits <- function(fits) {
     )
   )
 
-  saveRDS(out, "MCMC_3chains_diagnostics.rds")
+  saveRDS(out, file.path(output_dir, "MCMC_3chains_diagnostics.rds"))
   out
 }
 

@@ -1,113 +1,75 @@
 # How to use the nitrogen flow model
 
-Yuto Osugi | Updated 22 October 2026
+NflowModel estimates nitrogen inputs, crop removal and nitrogen losses from agricultural land on a global grid. VISIToRN combines agricultural leaching with natural-land inputs and routes nitrogen through rivers to their mouths. One job runs both models and produces nitrogen budgets, river loads and figures.
 
-This guide describes how to run the agricultural nitrogen-flow model and the
-linked riverine nitrogen-load calculations used in the GMD study. The model
-uses processed inputs from AIM-Hub, AIM-PLUM, GEOS-Chem and VISIT, and calculates
-riverine nitrogen loads with VISIToRN.
+## 1. Prepare the inputs and software
 
-## 1 Study settings
+Get the code and bundled data from the [public KUAtmos repository](https://github.com/KUAtmos/NflowModel_Int): choose **Code → Download ZIP** and extract it, or run `git clone https://github.com/KUAtmos/NflowModel_Int.git`. All paths below start at the repository root.
 
-The GMD study uses the following two scenarios.
+The workflow reads processed outputs from AIM-Hub, AIM-PLUM, GEOS-Chem and VISIT; it does not run those models. Available input files up to 100 MiB per file are included in Git. Before running the model, obtain the additional files for your suite (see “Inputs to obtain separately” below).
 
-| Study scenario | Input scenario identifier | Main analysis years |
-| --- | --- | --- |
-| Baseline or BaU | `SSP2_BaU_NoCC` | 2010, 2030, 2050, 2100 |
-| 500C | `SSP2_500C_CACN_NoCC` | 2030, 2050, 2100 |
+- `NflowModel/data/`: agricultural production, land use, livestock numbers and body weights, nitrogen deposition, and common grid and agricultural data. For the 16-scenario analysis, place the scenario-specific upstream files in `NflowModel/data/ap8_20261113/`; common and historical inputs remain in the parent directory.
+- `VISIToRN/`: VISIT nitrogen leaching, river-network and basin files, and observations. Place the static routing arrays, population data and regional mappings in `VISIToRN/Data_pd/`.
 
-Both scenarios share Baseline 2010 as the reference. Baseline 2020 is also
-calculated for the ammonia-emission comparison.
+The supplied job launcher targets the study's Linux PBS cluster. It requires Bash, Python 3, R with Cairo graphics support, a C++ compiler, and GAMS with its R interface (`gdxrrw`). The [runtime check](NflowModel/coupled/runtime_check.R) lists the required R packages. Set `GAMS_DIR` to your installation if it differs from the cluster default.
 
-## 2 Required software
+## 2. Choose the scenarios and fertilizer method
 
-Install R, GAMS with a compatible `gdxrrw` R interface, and a C++ compiler
-compatible with R. On Windows, use the corresponding Rtools version.
-Install the following R packages:
+Edit [NflowModel/coupled/settings.env](NflowModel/coupled/settings.env). The supplied file selects `gmd`, method `on` and node `02`. To compare both fertilizer methods across the full scenario matrix instead, use:
 
-```r
-install.packages(c(
-  "dplyr", "tidyr", "tibble", "purrr", "readr", "stringr",
-  "ggplot2", "scales", "patchwork", "cowplot", "ggrepel",
-  "forcats", "ncdf4", "terra", "sf", "rnaturalearth",
-  "rnaturalearthdata", "Amelia", "maps", "inline",
-  "Rcpp", "RcppArmadillo"
-))
+```text
+SUITE=matrix16
+METHOD=both
+NODE=auto
+NUE_POLICY_TARGETS=0.60,0.65,0.70,0.75
 ```
 
-Install `gdxrrw` separately for the GAMS installation in use.
-Set `GAMS_DIR` in the shell commands below. Also set `gams_dir` near the
-beginning of `NflowModel/R/VISIToRN_input.r` to the same installation path;
-that script contains a separate path setting.
-
-## 3 Input data
-
-The repository includes auxiliary inputs, but the following processed files
-must be obtained separately from the study authors or the relevant data providers.
-
-Place these four files in `NflowModel/data/`:
-
-- `livdis_SSP2_BaU_NoCC.nc`
-- `livdis_SSP2_500C_CACN_NoCC.nc`
-- `results_SSP2_BaU_NoCC.gdx`
-- `results_SSP2_500C_CACN_NoCC.gdx`
-
-Place the same two `results_*.gdx` files in `VISIToRN/`, together with:
-
-- `visit_20260311_atmosclus_NMIP3_TEST_fNleach_natonly.nc`
-- `visit_20260311_atmosclus_NMIP3_TEST_fNleach_agronly.nc`
-
-The other input files are stored as follows:
-
-| Input group | Location and files |
+| Setting | What it controls |
 | --- | --- |
-| AIM-Hub agricultural activity | `NflowModel/data/global_17_IAMC.gdx` |
-| Grid and regional mappings | `NflowModel/data/data_prep.gdx`, `VISIToRN/data_prep.gdx`, and the supplied mapping files |
-| Livestock body weights | `NflowModel/data/BW_map_BaU.csv` and `BW_map_500C.csv` |
-| Atmospheric deposition | `0505NDRYMON_*.nc` and `0505NWETMON_*.nc` in `NflowModel/data/` |
-| Agricultural statistics and soil data | The supplied FAOSTAT, IFA, FUBC and coefficient tables, `resampled_df.rdat`, and `0505PRECTOT_test.nc4` in `NflowModel/data/` |
-| Routing and population | Static arrays and population data in `VISIToRN/Data_pd/`; TRIP and basin files in `VISIToRN/` |
-| Evaluation data | CEDS ammonia data in `NflowModel/data/`, EDGAR data in `VISIToRN/Data_pd/`, and river observations in `VISIToRN/` |
+| `SUITE` | `matrix16` runs all combinations of climate mitigation (500C with 2020 NDCs), dietary change and food-waste reduction, air-pollution control, and a nitrogen-use efficiency (NUE) policy. The first three select eight upstream cases; turning the NUE policy off or on gives 16. `gmd` instead runs the historical BaU and 500C pair. |
+| `METHOD` | `off` uses the original fertilizer estimate. `on` estimates future cropland fertilizer needs from 2010 cropland NUE. `both` runs the same scenarios twice, once with each method. This choice does not turn the NUE policy on or off. |
+| `NODE` | `auto` lets PBS select a node. On the study cluster, use `01`, `02` or `03` to request a specific node. |
+| `NUE_POLICY_TARGETS` | Four fractions for 2020, 2030, 2050 and 2100, respectively. They apply only to the eight `matrix16` cases with the NUE policy enabled. |
 
-For deposition, the filename suffixes are `Base2010`, `Base2020`,
-`Base2030`, `Base2050`, `Base2100`, `500C2030`, `500C2050` and
-`500C2100`. Each requires both a dry and a wet deposition file.
+Both suites use a common 2010 baseline within the suite and calculate 2030, 2050 and 2100. The historical pair also uses BaU 2020 for the ammonia-emissions comparison. To run the original study's fertilizer method with that pair, choose `SUITE=gmd` and `METHOD=off`.
 
-## 4 Run the model
+## 3. Check and submit the job
 
-The shell script `run_gmd.sh` runs the agricultural calculations, river routing,
-plotting and factor decomposition. Replace the repository and GAMS paths below,
-then execute these commands in Bash:
+From the repository root, run:
 
 ```bash
-#!/usr/bin/env bash
-set -euo pipefail
-cd /path/to/NflowModel_Int
-export GAMS_DIR=/path/to/gams
-unset VISITORN_CASES VISITORN_ARRAY_ONLY VISITORN_ARRAY_OUTPUT_DIR
-bash run_gmd.sh
+cd NflowModel/coupled
+bash run_coupled.sh check
 ```
 
-## 5 Main outputs
+This checks the selected inputs, software and scripts without submitting a job. If a required input is missing, install the file for that scenario and year, then repeat the check. Do not substitute a file from a different scenario.
 
-The following tables and figures are saved in `NflowModel/output/`:
+After the check passes, submit from the same directory:
 
-- `Result.csv`: global nitrogen inputs and outputs.
-- `OUTgas_species*.csv`: gaseous nitrogen emissions by species and region.
-- `plot1_finalrep.png`: global nitrogen flows.
-- `Input_17_stacked_components*.png` and `Output_17_finalrep*.png`:
-  regional nitrogen inputs and outputs.
-- `Input_combined_rev.png` and `Outgas_combined.png`:
-  maps of nitrogen inputs and gaseous losses.
-- `NH3_emiRegion_2010.png` and `NH3_emiRegion_2020.png`:
-  regional ammonia-emission comparisons.
+```bash
+bash run_coupled.sh submit
+```
 
-The following results are saved in `VISIToRN/output/`:
+The launcher checks again, requests one PBS job (6 CPUs, 96 GB) and saves the settings used at submission. The job runs NflowModel, generates its figures, passes the leaching estimates to VISIToRN, and produces river results and their factor decomposition.
 
-- `Obs_compare_NMIP3.png`: comparison of modelled and observed river nitrogen loads.
-- `River_Nload_top14_NMIP3.png`: nitrogen-load trends for major river basins and the global total.
-- `C_fw_analysis_*_NMIP3.rdat` and `C_fw_summary_*_NMIP3.csv`:
-  river nitrogen concentrations and summary statistics.
-- `LMDI_Nload_decomposition_BaU_top14_absNload2010.png` and
-  `LMDI_Nload_decomposition_500C_top14_absNload2010.png`:
-  factor decomposition of river nitrogen-load changes.
+## 4. Find and verify the results
+
+Open `NflowModel/output/coupled_<suite>_<PBS-job-ID>/`. The job's `settings.env` records its configuration. Read `status.txt`: `complete` means all requested methods finished; if it says `failed`, read `FAILED.log` in the same folder.
+
+Results are grouped under `OFF/`, `ON/`, or both. Within each method folder:
+
+- `NflowModel/output/` contains the scenario-specific nitrogen-flow calculations.
+- `NflowModel/figures/` contains nitrogen-budget figures and plotting values. For the historical pair, `nue_analysis/` also contains regional and global time series; the 2010 cropland NUE reference map is produced for `ON`.
+- `VISIToRN/output/` contains river results and figures, including river-mouth nitrogen loads and factor decomposition.
+
+For separate calculation and plotting stages or a selected subset of scenarios, see the [scenario workflow guide](NflowModel/scenario/USER_GUIDE.md). The original standalone paper launcher, [run_gmd.sh](run_gmd.sh), remains available.
+
+## Inputs to obtain separately
+
+The [external input list](NflowModel/data/external_inputs.txt) gives the exact filenames and paths for files over 100 MiB. Choose the group for your suite; you do not need the older experiments. To obtain the study-ready files, contact the study authors or [ask the maintainers](https://github.com/KUAtmos/NflowModel_Int/issues). Quote the suite, scenario, years and filenames. These are processed model outputs, not the raw inventories or the model source code.
+
+- **GMD (two scenarios).** In `NflowModel/data/`, install `results_<scenario>.gdx` (land use) and `livdis_<scenario>.nc` (livestock density) for `SSP2_BaU_NoCC` and `SSP2_500C_CACN_NoCC`. For the standalone paper launcher, also place copies of both GDX files in `VISIToRN/`. The GMD AIM-Hub data are included under the name `global_17_IAMC_legacy.gdx`; do not substitute a later scenario series.
+- **16-scenario analysis.** Use the AIM-PLUM land use and livestock density for the shared 2010 case (`SSP2_BaU_NoCC_No`) in `NflowModel/data/`. Place the eight future pairs (`result_<scenario>.gdx` and `livdis_<scenario>.nc`) in `NflowModel/data/ap8_20261113/`. The NUE policy does not require a second copy of these inputs.
+- **River routing.** In `VISIToRN/`, install the NMIP3 VISIT file ending in `fNleach_natonly.nc` for either suite, and the matching `fNleach_agronly.nc` for GMD. Use the March 2026 files named in the list; the older experiments are not substitutes.
+
+The 16-scenario analysis also needs 48 future GEOS-Chem deposition files that are not included here: dry and wet deposition for each of the eight upstream cases in 2030, 2050 and 2100. Ask the maintainers about availability of the processed `0505NDRYMON_<scenario><year>.nc` and `0505NWETMON_<scenario><year>.nc` files. Place them in `NflowModel/data/ap8_20261113/`, using each case’s own APCLE or APMTFR deposition. The shared 2010 deposition is included in `NflowModel/data/`. The 16-scenario workflow cannot run in full without these files. After installing external inputs, run the check in section 3.

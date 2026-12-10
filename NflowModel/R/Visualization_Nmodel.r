@@ -13,7 +13,11 @@ library(grid)
 world <- ne_countries(scale = "medium", returnclass = "sf")
 data_prep <- "../data/data_prep.gdx"
 MAP_RG <- rgdx.set(data_prep, 'MAP_RG')
-Global_17 <- "../data/global_17_IAMC.gdx"
+# Use the same scenario-aware input selection as RawDataProcess.R.  The
+# current global_17_IAMC.gdx is for _No scenarios, not the GMD baseline.
+source("input_data_config.R", local = TRUE)
+Global_17 <- nflow_resolve_aimhub_file("../data", "SSP2_BaU_NoCC")
+nflow_report_input_file("NH3 comparison AIM-Hub", Global_17)
 IAMC_Template <- rgdx.param(Global_17, 'IAMC_Template')
 
 
@@ -62,6 +66,29 @@ IAMC_Template <- rgdx.param(Global_17, 'IAMC_Template')
       rename(region = REMF) %>%
       rename(year = YEMF) %>%
       mutate(Value = Value*14/17) #TgN/yr
+
+    # Never silently save a three-source figure when the GMD AIM-Hub series
+    # is missing. Validate one finite value per region/year before plotting.
+    nh3_expected_regions <- sort(unique(as.character(MAP_RG$R)))
+    nh3_expected_keys <- as.vector(outer(
+      nh3_expected_regions, c(2010L, 2020L), paste, sep = "/"
+    ))
+    nh3_aimhub_check <- OUTgasNH3_AIMHub %>%
+      filter(as.character(region) %in% nh3_expected_regions)
+    nh3_actual_keys <- paste(
+      as.character(nh3_aimhub_check$region),
+      as.character(nh3_aimhub_check$year), sep = "/"
+    )
+    if (!setequal(nh3_actual_keys, nh3_expected_keys) ||
+        anyDuplicated(nh3_actual_keys) ||
+        any(!is.finite(nh3_aimhub_check$Value)) ||
+        any(nh3_aimhub_check$Value < 0)) {
+      stop(
+        "Incomplete or invalid AIM-Hub NH3 comparison data in: ", Global_17,
+        ". Expected SSP2_BaU_NoCC / Emi_NH3_AFO_Agr_Man_Soi / ",
+        "2010 and 2020 for every AIM region; a partial figure was not saved."
+      )
+    }
 
     #EDGAR
     EDGAR_df <- read_csv("../../VISIToRN/Data_pd/EDGAR_NH3_1970_2022.csv") #Gg
@@ -361,14 +388,14 @@ IAMC_Template <- rgdx.param(Global_17, 'IAMC_Template')
         geom_bar(stat = "identity", width = 0.25, color = "black", linewidth = 0.5) +
         scale_fill_manual(
         values = c(
-        "INfer"   = "#a6cee3",
+        "INfer"   = "#a6cee3",   
         "INman"   = "#33a02c",
         "INdep"   = "#ffff99",
         "INfix"   = "#b2df8a",
         "OUTcrop" = "#fdbf6f",
         "OUTgas"  = "#fb9a99",
         "OUTlea"  = "#e31a1c",
-        "OUTres"  = "#8b4513"
+        "OUTres"  = "#8b4513"    
         )) +
         labs(x = "", y = "Tg N yr⁻¹", fill = "N flow") +
         scale_y_continuous(expand = c(0, 0)) +
