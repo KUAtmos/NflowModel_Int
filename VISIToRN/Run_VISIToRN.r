@@ -1,4 +1,157 @@
 # =========================================================
+# Common map settings
+# =========================================================
+crs_lonlat <- sf::st_crs(4326)
+
+moll_proj4 <- paste(
+  "+proj=moll",
+  "+lon_0=0",
+  "+datum=WGS84",
+  "+units=m",
+  "+no_defs"
+)
+crs_moll <- sf::st_crs(moll_proj4)
+
+map_lat_min <- -60
+map_lat_max <- 70
+
+world_lonlat <- rnaturalearth::ne_countries(
+  scale = "medium",
+  returnclass = "sf"
+)
+map_bbox_lonlat <- sf::st_bbox(
+  c(
+    xmin = -179.999,
+    ymin = map_lat_min,
+    xmax = 179.999,
+    ymax = map_lat_max
+  ),
+  crs = crs_lonlat
+)
+
+crop_global_lonlat <- function(x, bbox) {
+  previous_s2_setting <- sf::sf_use_s2()
+  on.exit(
+    suppressMessages(sf::sf_use_s2(previous_s2_setting)),
+    add = TRUE
+  )
+
+  # A nearly global longitude range can be interpreted as crossing the
+  # antimeridian by s2. Planar cropping preserves country geometries.
+  suppressMessages(sf::sf_use_s2(FALSE))
+  suppressWarnings(sf::st_crop(x, bbox))
+}
+
+world_crop <- crop_global_lonlat(
+  world_lonlat,
+  map_bbox_lonlat
+)
+world_moll <- world_crop %>%
+  sf::st_make_valid() %>%
+  sf::st_transform(crs = crs_moll)
+geom_types <- as.character(sf::st_geometry_type(world_moll))
+world_moll <- world_moll[geom_types %in% c("POLYGON", "MULTIPOLYGON"), ]
+
+if (nrow(world_moll) < 100) {
+  stop(
+    "World-boundary preparation failed: only ",
+    nrow(world_moll),
+    " polygon features remained after cropping and reprojection."
+  )
+}
+
+coastline_lonlat <- rnaturalearth::ne_coastline(
+  scale = "medium",
+  returnclass = "sf"
+)
+coastline_crop <- crop_global_lonlat(
+  coastline_lonlat,
+  map_bbox_lonlat
+)
+coastline_moll <- coastline_crop %>%
+  sf::st_make_valid() %>%
+  sf::st_transform(crs = crs_moll)
+coastline_types <- as.character(sf::st_geometry_type(coastline_moll))
+coastline_moll <- coastline_moll[
+  coastline_types %in% c("LINESTRING", "MULTILINESTRING"),
+]
+
+if (nrow(coastline_moll) < 100) {
+  stop(
+    "Coastline preparation failed: only ",
+    nrow(coastline_moll),
+    " line features remained after cropping and reprojection."
+  )
+}
+
+graticule_lonlat <- sf::st_graticule(
+  lon = seq(-180, 180, by = 60),
+  lat = seq(-60, 60, by = 20),
+  crs = crs_lonlat
+)
+graticule_moll <- sf::st_transform(graticule_lonlat, crs = crs_moll)
+
+make_mollweide_ellipse <- function(
+    crs_from = crs_lonlat,
+    crs_to = crs_moll,
+    n = 1000
+) {
+  lat_seq <- seq(-89.999, 89.999, length.out = n)
+
+  right_sf <- sf::st_as_sf(
+    data.frame(lon = rep(179.999, n), lat = lat_seq),
+    coords = c("lon", "lat"),
+    crs = crs_from
+  )
+  left_sf <- sf::st_as_sf(
+    data.frame(lon = rep(-179.999, n), lat = rev(lat_seq)),
+    coords = c("lon", "lat"),
+    crs = crs_from
+  )
+
+  right_xy <- sf::st_coordinates(sf::st_transform(right_sf, crs_to))
+  left_xy <- sf::st_coordinates(sf::st_transform(left_sf, crs_to))
+  coords <- rbind(
+    right_xy[, 1:2, drop = FALSE],
+    left_xy[, 1:2, drop = FALSE]
+  )
+  coords <- rbind(coords, coords[1, , drop = FALSE])
+
+  sf::st_sf(
+    geometry = sf::st_sfc(sf::st_polygon(list(coords)), crs = crs_to)
+  )
+}
+
+make_plot_window_moll <- function(
+    lon_min = -180,
+    lon_max = 180,
+    lat_min = map_lat_min,
+    lat_max = map_lat_max,
+    n = 400
+) {
+  boundary_pts <- rbind(
+    cbind(seq(lon_min, lon_max, length.out = n), rep(lat_max, n)),
+    cbind(seq(lon_min, lon_max, length.out = n), rep(lat_min, n)),
+    cbind(rep(lon_min, n), seq(lat_min, lat_max, length.out = n)),
+    cbind(rep(lon_max, n), seq(lat_min, lat_max, length.out = n))
+  )
+  pts_sf <- sf::st_as_sf(
+    data.frame(lon = boundary_pts[, 1], lat = boundary_pts[, 2]),
+    coords = c("lon", "lat"),
+    crs = crs_lonlat
+  )
+  xy <- sf::st_coordinates(sf::st_transform(pts_sf, crs = crs_moll))
+
+  list(
+    xlim = range(xy[, 1], na.rm = TRUE),
+    ylim = range(xy[, 2], na.rm = TRUE)
+  )
+}
+
+mollweide_ellipse <- make_mollweide_ellipse()
+plot_window_moll <- make_plot_window_moll()
+
+# =========================================================
 # Data
 # =========================================================
 load(file.path(data_dir, "LandMask_Loop.rdat"), envir = .GlobalEnv)
@@ -69,6 +222,258 @@ aggregate_river_mouth <- function(test_sim, rivnum_matrix, grid_df, riv_table) {
   df_river_named_mouth
 }
 
+matrix_to_lonlat_df <- function(
+    mat,
+    value_name,
+    lon_seq = seq(-179.75, 179.75, by = 0.5),
+    lat_seq = seq(-89.75, 89.75, by = 0.5),
+    flip_lat = TRUE
+) {
+  if (flip_lat) {
+    mat <- mat[, ncol(mat):1, drop = FALSE]
+  }
+
+  df <- expand.grid(x = lon_seq, y = lat_seq)
+  df[[value_name]] <- as.vector(mat)
+  df
+}
+
+project_grid_to_mollweide <- function(
+    df,
+    value_col,
+    target_resolution = 50000
+) {
+  required_cols <- c("x", "y", value_col)
+  missing_cols <- setdiff(required_cols, names(df))
+  if (length(missing_cols) > 0L) {
+    stop("No column found: ", paste(missing_cols, collapse = ", "))
+  }
+
+  df_crop <- df %>%
+    dplyr::select(x, y, value = dplyr::all_of(value_col)) %>%
+    dplyr::filter(
+      is.finite(x),
+      is.finite(y),
+      y >= map_lat_min,
+      y <= map_lat_max,
+      y > -89.999,
+      y < 89.999
+    )
+
+  raster_lonlat <- terra::rast(
+    as.data.frame(df_crop),
+    type = "xyz",
+    crs = "EPSG:4326"
+  )
+  names(raster_lonlat) <- value_col
+  raster_lonlat <- terra::crop(
+    raster_lonlat,
+    terra::ext(-180, 180, map_lat_min, map_lat_max)
+  )
+  raster_moll <- suppressWarnings(
+    terra::project(
+      raster_lonlat,
+      moll_proj4,
+      method = "near",
+      res = target_resolution
+    )
+  )
+
+  df_moll <- as.data.frame(raster_moll, xy = TRUE, na.rm = TRUE)
+  names(df_moll)[3] <- value_col
+  attr(df_moll, "moll_resolution") <- terra::res(raster_moll)
+  df_moll
+}
+
+plot_ratio_class_map <- function(df, title_text, class_labels) {
+  cols <- c(
+    "#08306B", "#4292C6", "#C6DBEF",
+    "#FEE0D2", "#FB6A4A", "#CB181D"
+  )
+  tile_resolution <- attr(df, "moll_resolution")
+  if (is.null(tile_resolution)) {
+    tile_resolution <- c(50000, 50000)
+  }
+
+  ggplot2::ggplot() +
+    ggplot2::geom_sf(
+      data = mollweide_ellipse,
+      fill = "white",
+      color = NA,
+      inherit.aes = FALSE
+    ) +
+    ggplot2::geom_tile(
+      data = df,
+      ggplot2::aes(
+        x = x,
+        y = y,
+        fill = factor(Z, levels = 1:6)
+      ),
+      width = tile_resolution[1],
+      height = tile_resolution[2]
+    ) +
+    ggplot2::geom_sf(
+      data = graticule_moll,
+      color = "grey70",
+      linewidth = 0.25,
+      inherit.aes = FALSE
+    ) +
+    ggplot2::geom_sf(
+      data = world_moll,
+      fill = NA,
+      color = "grey25",
+      linewidth = 0.22,
+      inherit.aes = FALSE
+    ) +
+    ggplot2::geom_sf(
+      data = coastline_moll,
+      color = "black",
+      linewidth = 0.35,
+      inherit.aes = FALSE
+    ) +
+    ggplot2::scale_fill_manual(
+      values = stats::setNames(cols, as.character(1:6)),
+      labels = class_labels,
+      drop = FALSE,
+      na.value = "transparent",
+      name = NULL,
+      guide = ggplot2::guide_legend(
+        direction = "horizontal",
+        title.position = "top",
+        title.hjust = 0.5,
+        label.position = "bottom",
+        nrow = 1,
+        byrow = TRUE,
+        keywidth = grid::unit(1.3, "cm"),
+        keyheight = grid::unit(0.35, "cm")
+      )
+    ) +
+    ggplot2::coord_sf(
+      crs = crs_moll,
+      datum = NA,
+      xlim = plot_window_moll$xlim,
+      ylim = plot_window_moll$ylim,
+      expand = FALSE,
+      clip = "on"
+    ) +
+    ggplot2::labs(
+      title = title_text,
+      x = "Longitude",
+      y = "Latitude"
+    ) +
+    ggplot2::theme_minimal(base_size = 12) +
+    ggplot2::theme(
+      panel.background = ggplot2::element_rect(fill = "white", color = NA),
+      plot.background = ggplot2::element_rect(fill = "white", color = NA),
+      panel.border = ggplot2::element_rect(
+        color = "black",
+        fill = NA,
+        linewidth = 0.5
+      ),
+      panel.grid = ggplot2::element_blank(),
+      legend.position = "bottom",
+      legend.direction = "horizontal",
+      legend.box = "horizontal",
+      legend.title = ggplot2::element_blank(),
+      legend.text = ggplot2::element_text(size = 10),
+      legend.margin = ggplot2::margin(t = 2, b = 2),
+      plot.margin = ggplot2::margin(3, 3, 3, 3, "mm")
+    )
+}
+
+plot_continuous_map <- function(
+    df,
+    value_col,
+    title_text,
+    legend_title,
+    limits = NULL,
+    colors = fields::tim.colors(64)
+) {
+  tile_resolution <- attr(df, "moll_resolution")
+  if (is.null(tile_resolution)) {
+    tile_resolution <- c(50000, 50000)
+  }
+
+  ggplot2::ggplot() +
+    ggplot2::geom_sf(
+      data = mollweide_ellipse,
+      fill = "white",
+      color = NA,
+      inherit.aes = FALSE
+    ) +
+    ggplot2::geom_tile(
+      data = df,
+      ggplot2::aes(x = x, y = y, fill = .data[[value_col]]),
+      width = tile_resolution[1],
+      height = tile_resolution[2]
+    ) +
+    ggplot2::geom_sf(
+      data = graticule_moll,
+      color = "grey70",
+      linewidth = 0.25,
+      inherit.aes = FALSE
+    ) +
+    ggplot2::geom_sf(
+      data = world_moll,
+      fill = NA,
+      color = "grey25",
+      linewidth = 0.22,
+      inherit.aes = FALSE
+    ) +
+    ggplot2::geom_sf(
+      data = coastline_moll,
+      color = "black",
+      linewidth = 0.35,
+      inherit.aes = FALSE
+    ) +
+    ggplot2::scale_fill_gradientn(
+      colours = colors,
+      limits = limits,
+      oob = scales::squish,
+      na.value = "transparent",
+      name = legend_title,
+      guide = ggplot2::guide_colorbar(
+        direction = "horizontal",
+        title.position = "top",
+        title.hjust = 0.5,
+        label.position = "bottom",
+        barwidth = grid::unit(12, "cm"),
+        barheight = grid::unit(0.35, "cm")
+      )
+    ) +
+    ggplot2::coord_sf(
+      crs = crs_moll,
+      datum = NA,
+      xlim = plot_window_moll$xlim,
+      ylim = plot_window_moll$ylim,
+      expand = FALSE,
+      clip = "on"
+    ) +
+    ggplot2::labs(
+      title = title_text,
+      x = "Longitude",
+      y = "Latitude"
+    ) +
+    ggplot2::theme_minimal(base_size = 12) +
+    ggplot2::theme(
+      panel.background = ggplot2::element_rect(fill = "white", color = NA),
+      plot.background = ggplot2::element_rect(fill = "white", color = NA),
+      panel.border = ggplot2::element_rect(
+        color = "black",
+        fill = NA,
+        linewidth = 0.5
+      ),
+      panel.grid = ggplot2::element_blank(),
+      legend.position = "bottom",
+      legend.direction = "horizontal",
+      legend.box = "horizontal",
+      legend.title = ggplot2::element_text(size = 12, hjust = 0.5),
+      legend.text = ggplot2::element_text(size = 10),
+      legend.margin = ggplot2::margin(t = 2, b = 2),
+      plot.margin = ggplot2::margin(3, 3, 3, 3, "mm")
+    )
+}
+
 analyze_concentration <- function(test_sim,
                                   case_label,
                                   nmip3 = FALSE,
@@ -125,7 +530,7 @@ analyze_concentration <- function(test_sim,
   R[C_fw_mgL <= 0] <- NA
   R[!is.finite(R)] <- NA
 
-  breaks_ratio <- c(0, 0.3, 0.6, 1.0, 2, 3, Inf)
+  breaks_ratio <- c(0, 0.4, 0.8, 1.2, 2.1, 3, Inf)
 
   classes_vec <- cut(
     as.vector(R),
@@ -143,84 +548,72 @@ analyze_concentration <- function(test_sim,
 
   Z[is.na(R)] <- NA
 
-  cols <- c(
-    "#08306B", "#4292C6", "#C6DBEF",
-    "#FEE0D2", "#FB6A4A", "#CB181D"
-  )
-
   class_labels <- c(
-    "<= 0.3",
-    "0.3–0.6",
-    "0.6–1.0",
-    "1.0–2.0",
-    "2.0–3.0",
+    "<= 0.4",
+    "0.4-0.8",
+    "0.8-1.2",
+    "1.2-2.1",
+    "2.1-3.0",
     "> 3.0"
   )
-
-  lon_seq <- seq(-179.75, 179.75, by = 0.5)
-  lat_seq <- seq( -89.75,  89.75, by = 0.5)
 
   # =========================================================
   # 1) Concentration relative to threshold: 6 classes
   # =========================================================
-  png(
-    filename = file.path(out_dir, paste0("C_fw_ratio_6class_", file_suffix, ".png")),
-    width = 1200,
-    height = 800,
-    res = 150
+  df_Z <- matrix_to_lonlat_df(
+    Z,
+    value_name = "Z"
   )
-
-  fields::image.plot(
-    x = lon_seq,
-    y = lat_seq,
-    z = Z[, ncol(Z):1],
-    breaks = seq(0.5, 6.5, by = 1),
-    col = cols,
-    na.col = "grey80",
-    main = paste0(
+  df_Z_moll <- project_grid_to_mollweide(
+    df = df_Z,
+    value_col = "Z"
+  )
+  p_ratio <- plot_ratio_class_map(
+    df = df_Z_moll,
+    title_text = paste0(
       "N concentration relative to threshold (",
       thr,
       " mg N/L): ",
       case_label
     ),
-    xlab = "lon",
-    ylab = "lat",
-    axis.args = list(
-      at = 1:6,
-      labels = class_labels
-    )
+    class_labels = class_labels
   )
-
-  maps::map("world", add = TRUE, col = "black", lwd = 1)
-
-  dev.off()
+  ggplot2::ggsave(
+    filename = file.path(out_dir, paste0("C_fw_ratio_6class_", file_suffix, ".png")),
+    plot = p_ratio,
+    width = 10,
+    height = 6.5,
+    dpi = 300,
+    bg = "white"
+  )
 
   # =========================================================
   # 2) Cumulative N outflow map
   # =========================================================
   QoutNint_clipped <- pmin(pmax(QoutNint, 0), 5.0e+08)
-
-  png(
+  df_QoutNint <- matrix_to_lonlat_df(
+    QoutNint_clipped,
+    value_name = "QoutNint"
+  )
+  df_QoutNint_moll <- project_grid_to_mollweide(
+    df = df_QoutNint,
+    value_col = "QoutNint"
+  )
+  p_qoutN <- plot_continuous_map(
+    df = df_QoutNint_moll,
+    value_col = "QoutNint",
+    title_text = paste0("Cumulative N outflow: ", case_label),
+    legend_title = "Cumulative N outflow",
+    limits = c(0, 5.0e+08)
+  )
+  ggplot2::ggsave(
     filename = file.path(out_dir, paste0("QoutNint_geos_Nbud_", file_suffix, ".png")),
-    width = 1200,
-    height = 800,
-    res = 150
+    plot = p_qoutN,
+    width = 10,
+    height = 6.5,
+    dpi = 300,
+    bg = "white"
   )
-
-  fields::image.plot(
-    x = lon_seq,
-    y = lat_seq,
-    z = QoutNint_clipped[, ncol(QoutNint_clipped):1],
-    zlim = c(0, 5.0e+08),
-    col = fields::tim.colors(64),
-    xlab = "lon",
-    ylab = "lat",
-    main = paste0("Cumulative N outflow: ", case_label)
-  )
-
-  maps::map("world", add = TRUE, col = "black", lwd = 1)
-
-  dev.off()
 
   # =========================================================
   # 3) Log10 cumulative water outflow map
@@ -232,28 +625,29 @@ analyze_concentration <- function(test_sim,
 
   zmin_Q <- min(Q_log, na.rm = TRUE)
   zmax_Q <- max(Q_log, na.rm = TRUE)
-
-  png(
+  df_Qlog <- matrix_to_lonlat_df(
+    Q_log,
+    value_name = "Q_log"
+  )
+  df_Qlog_moll <- project_grid_to_mollweide(
+    df = df_Qlog,
+    value_col = "Q_log"
+  )
+  p_qlog <- plot_continuous_map(
+    df = df_Qlog_moll,
+    value_col = "Q_log",
+    title_text = paste0("Log10 of cumulative water outflow: ", case_label),
+    legend_title = "log10(Qout)",
+    limits = c(zmin_Q, zmax_Q)
+  )
+  ggplot2::ggsave(
     filename = file.path(out_dir, paste0("Q_out_log_map_", file_suffix, ".png")),
-    width = 1200,
-    height = 800,
-    res = 150
+    plot = p_qlog,
+    width = 10,
+    height = 6.5,
+    dpi = 300,
+    bg = "white"
   )
-
-  fields::image.plot(
-    x = lon_seq,
-    y = lat_seq,
-    z = Q_log[, ncol(Q_log):1],
-    zlim = c(zmin_Q, zmax_Q),
-    col = fields::tim.colors(64),
-    xlab = "lon",
-    ylab = "lat",
-    main = paste0("Log10 of cumulative water outflow: ", case_label)
-  )
-
-  maps::map("world", add = TRUE, col = "black", lwd = 1)
-
-  dev.off()
 
   # =========================================================
   # Summary table
@@ -386,7 +780,7 @@ make_obs_compare_plot <- function(model_df, nmip3 = FALSE) {
   model <- model_df %>%
     dplyr::transmute(
       df_name = trimws(river_basin_name),
-      Nload   = as.numeric(Nload / 1000000)
+      Nload_Tg = as.numeric(Nload / 1e9)
     )
 
   dat_raw <- obs %>%
@@ -396,27 +790,27 @@ make_obs_compare_plot <- function(model_df, nmip3 = FALSE) {
     dplyr::transmute(
       csv_name,
       df_name,
-      DIN_load_kt = as.numeric(DIN_load),
-      Nload_kt    = as.numeric(Nload)
+      DIN_load_Tg = as.numeric(DIN_load) / 1000,
+      Nload_Tg    = as.numeric(Nload_Tg)
     ) %>%
-    dplyr::filter(!is.na(DIN_load_kt), !is.na(Nload_kt))
+    dplyr::filter(!is.na(DIN_load_Tg), !is.na(Nload_Tg))
 
   dat <- dat_raw %>%
     dplyr::group_by(csv_name) %>%
     dplyr::summarise(
-      DIN_load_kt = dplyr::first(DIN_load_kt),
-      Nload_kt    = sum(Nload_kt, na.rm = TRUE),
+      DIN_load_Tg = dplyr::first(DIN_load_Tg),
+      Nload_Tg    = sum(Nload_Tg, na.rm = TRUE),
       n_sources   = dplyr::n(),
       merged_from = paste(unique(df_name), collapse = " + "),
       .groups = "drop"
     )
 
   dat_pos <- dat %>%
-    dplyr::filter(DIN_load_kt > 0, Nload_kt > 0)
+    dplyr::filter(DIN_load_Tg > 0, Nload_Tg > 0)
 
   label_top <- dat_pos %>%
     dplyr::mutate(
-      ratio = Nload_kt / DIN_load_kt,
+      ratio = Nload_Tg / DIN_load_Tg,
       dev = abs(log10(ratio))
     ) %>%
     dplyr::slice_max(dev, n = 20)
@@ -427,14 +821,14 @@ make_obs_compare_plot <- function(model_df, nmip3 = FALSE) {
     scales::label_number()
   }
 
-  all_vals <- c(dat_pos$DIN_load_kt, dat_pos$Nload_kt)
+  all_vals <- c(dat_pos$DIN_load_Tg, dat_pos$Nload_Tg)
   all_vals <- all_vals[is.finite(all_vals) & all_vals > 0]
   lo <- 10^floor(log10(min(all_vals)))
   hi <- 10^ceiling(log10(max(all_vals)))
 
-  fit <- lm(log10(Nload_kt) ~ log10(DIN_load_kt), data = dat_pos)
+  fit <- lm(log10(Nload_Tg) ~ log10(DIN_load_Tg), data = dat_pos)
 
-  xnew <- data.frame(DIN_load_kt = 10^seq(log10(lo), log10(hi), length.out = 200))
+  xnew <- data.frame(DIN_load_Tg = 10^seq(log10(lo), log10(hi), length.out = 200))
   pr <- predict(fit, newdata = xnew, se.fit = TRUE)
 
   df_line <- transform(
@@ -444,11 +838,33 @@ make_obs_compare_plot <- function(model_df, nmip3 = FALSE) {
     y_hi  = 10^(pr$fit + 1.96 * pr$se.fit)
   )
 
-  p <- ggplot2::ggplot(dat_pos, ggplot2::aes(x = DIN_load_kt, y = Nload_kt)) +
+  reference_lines <- tidyr::crossing(
+    multiplier = c(0.5, 1, 2),
+    DIN_load_Tg = c(lo, hi)
+  ) %>%
+    dplyr::mutate(
+      Nload_Tg = multiplier * DIN_load_Tg,
+      reference = dplyr::case_when(
+        multiplier == 1 ~ "1:1",
+        multiplier == 2 ~ "2x",
+        TRUE ~ "0.5x"
+      )
+    )
+
+  p <- ggplot2::ggplot(dat_pos, ggplot2::aes(x = DIN_load_Tg, y = Nload_Tg)) +
     ggplot2::geom_point(alpha = 0.85, size = 2) +
-    ggplot2::geom_function(fun = function(x) x) +
-    ggplot2::geom_function(fun = function(x) 2 * x, linetype = "dashed") +
-    ggplot2::geom_function(fun = function(x) 0.5 * x, linetype = "dashed") +
+    ggplot2::geom_line(
+      data = reference_lines,
+      ggplot2::aes(
+        x = DIN_load_Tg,
+        y = Nload_Tg,
+        group = reference,
+        linetype = reference
+      ),
+      inherit.aes = FALSE,
+      linewidth = 0.6,
+      show.legend = FALSE
+    ) +
     ggrepel::geom_text_repel(
       data = label_top,
       ggplot2::aes(label = csv_name),
@@ -457,36 +873,44 @@ make_obs_compare_plot <- function(model_df, nmip3 = FALSE) {
     ) +
     ggplot2::geom_ribbon(
       data = df_line,
-      ggplot2::aes(x = DIN_load_kt, ymin = y_lo, ymax = y_hi),
+      ggplot2::aes(x = DIN_load_Tg, ymin = y_lo, ymax = y_hi),
       alpha = 0.12,
       inherit.aes = FALSE
     ) +
     ggplot2::geom_line(
       data = df_line,
-      ggplot2::aes(x = DIN_load_kt, y = y_fit),
+      ggplot2::aes(x = DIN_load_Tg, y = y_fit),
       linewidth = 1,
       inherit.aes = FALSE
     ) +
     ggplot2::scale_x_log10(
-      limits = c(lo, hi),
       labels = lbl_num,
-      name = "Observed N load (kt N yr-1)",
+      name = expression("Observed N load (Tg N " * "yr"^{-1} * ")"),
       expand = ggplot2::expansion(mult = 0.02)
     ) +
     ggplot2::scale_y_log10(
-      limits = c(lo, hi),
       labels = lbl_num,
-      name = "Simulated N load (kt N yr-1)",
+      name = expression("Simulated N load (Tg N " * "yr"^{-1} * ")"),
       expand = ggplot2::expansion(mult = 0.02)
     ) +
-    ggplot2::coord_equal() +
+    ggplot2::scale_linetype_manual(
+      values = c(
+        "0.5x" = "dashed",
+        "1:1" = "solid",
+        "2x" = "dashed"
+      )
+    ) +
+    ggplot2::coord_equal(
+      xlim = c(lo, hi),
+      ylim = c(lo, hi)
+    ) +
     ggplot2::theme_bw(base_size = 12) +
     ggplot2::ggtitle(
-      "河川ごとの窒素負荷の本研究における推計値および観測値（He et al., 2011）（kt-N）",
-      subtitle = "実線: 1:1, 破線: ×2 / ×0.5"
+      expression("(He et al., 2011) (Tg N " * "yr"^{-1} * ")"),
+      subtitle = "solid: 1:1, dashed: 2x / 0.5x"
     )
 
-  calc_metrics <- function(df, obs_col = "DIN_load_kt", mod_col = "Nload_kt") {
+  calc_metrics <- function(df, obs_col = "DIN_load_Tg", mod_col = "Nload_Tg") {
     dat2 <- df %>%
       dplyr::transmute(
         O = as.numeric(.data[[obs_col]]),
@@ -502,6 +926,7 @@ make_obs_compare_plot <- function(model_df, nmip3 = FALSE) {
     fit_log <- lm(log10(M) ~ log10(O), data = dat2)
 
     tibble::tibble(
+      flow_unit = "Tg N yr-1",
       n = nrow(dat2),
       R2 = summary(fit_lin)$r.squared,
       RMSE = sqrt(mean(e^2)),

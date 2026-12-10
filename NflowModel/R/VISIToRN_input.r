@@ -45,14 +45,9 @@ library(readr)
 library(forcats)
 library(purrr)
 
-if (.Platform$OS.type == "windows") {
-  gams_dir <- "C:/GAMS/53"
-} else {
-  gams_dir <- normalizePath(
-    path.expand("~/gams39.3_linux_x64_64_sfx"),
-    mustWork = TRUE
-  )
-}
+gams_dir <- Sys.getenv("GAMS_DIR", unset = "")
+if (!nzchar(gams_dir)) stop("Set GAMS_DIR to the installed GAMS directory.")
+gams_dir <- normalizePath(path.expand(gams_dir), winslash = "/", mustWork = TRUE)
 
 Sys.setenv(
   PATH = paste(gams_dir, Sys.getenv("PATH"), sep = .Platform$path.sep)
@@ -528,12 +523,45 @@ data_prep_data <- gdxrrw::rgdx(data_prep)
         run_plan <- run_plan[run_plan$case %in% requested_cases, , drop = FALSE]
       }
 
-      for (i in seq_len(nrow(run_plan))) {
-        make_visit_array(
-          SCENARIOset = run_plan$SCENARIOset[i],
-          YEAR = run_plan$YEAR[i],
-          NMIP3 = NMIP3
-        )
+      reuse_existing_arrays <- tolower(Sys.getenv(
+        "VISITORN_REUSE_ARRAYS",
+        unset = "false"
+      )) %in% c("1", "true", "yes")
+
+      if (reuse_existing_arrays) {
+        message("VISITORN_REUSE_ARRAYS is enabled: loading existing arrays.")
+        for (i in seq_len(nrow(run_plan))) {
+          arrayname <- paste0(
+            "VISITnl_",
+            run_plan$case[i],
+            if (NMIP3) "_NMIP3" else ""
+          )
+          array_file <- file.path(array_output_dir, paste0(arrayname, ".rdat"))
+          if (!file.exists(array_file)) {
+            stop("Existing VISIToRN array was not found: ", array_file)
+          }
+          loaded_names <- load(array_file, envir = .GlobalEnv)
+          if (!arrayname %in% loaded_names) {
+            stop(array_file, " does not contain expected object: ", arrayname)
+          }
+          loaded_array <- get(arrayname, envir = .GlobalEnv)
+          if (!identical(dim(loaded_array), c(720L, 360L, 12L)) ||
+              any(!is.finite(loaded_array)) || any(loaded_array < 0)) {
+            stop("Existing VISIToRN array failed validation: ", array_file)
+          }
+          message(
+            "Loaded ", arrayname,
+            " (md5: ", unname(tools::md5sum(array_file)), ")"
+          )
+        }
+      } else {
+        for (i in seq_len(nrow(run_plan))) {
+          make_visit_array(
+            SCENARIOset = run_plan$SCENARIOset[i],
+            YEAR = run_plan$YEAR[i],
+            NMIP3 = NMIP3
+          )
+        }
       }
       #=================================================
 
@@ -595,7 +623,10 @@ data_prep_data <- gdxrrw::rgdx(data_prep)
           ) %>%
           mutate(river_basin_name = "All basins")
 
-        df_plot <- bind_rows(df_top14, df_total_all)
+        df_plot <- bind_rows(df_top14, df_total_all) %>%
+          mutate(
+            Nload_TgN = Nload / 1000
+          )
 
         facet_levels <- c(sort(unique(top_rivers14)), "All basins")
 
@@ -617,7 +648,7 @@ data_prep_data <- gdxrrw::rgdx(data_prep)
 
         p_river_top14 <- ggplot(
           df_plot,
-          aes(x = year_f, y = Nload, color = scenario, group = scenario)
+          aes(x = year_f, y = Nload_TgN, color = scenario, group = scenario)
         ) +
           geom_line(linewidth = 0.9) +
           geom_point(size = 1.8) +
@@ -631,9 +662,8 @@ data_prep_data <- gdxrrw::rgdx(data_prep)
           )) +
           labs(
             x = "Year",
-            y = "N load [Gg N yr⁻¹]",
-            color = "SCENARIO",
-            title = "Temporal change of river N load (Top 14 basins and global total)"
+            y = expression("N load [Tg N " * "yr"^{-1} * "]"),
+            color = "SCENARIO"
           ) +
           facet_wrap(
             ~ river_basin_name,
@@ -641,7 +671,7 @@ data_prep_data <- gdxrrw::rgdx(data_prep)
             scales = "free_y",
             labeller = labeller(river_basin_name = river_labels)
           ) +
-          theme_bw(base_size = 12) +
+          theme_bw(base_size = 14) +
           theme(
             panel.grid.major = element_blank(),
             panel.grid.minor = element_blank(),

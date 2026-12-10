@@ -1,4 +1,29 @@
 # Keep the new launchers executable by Unix shells after a Windows checkout.
 /run_gmd.sh text eol=lf
-/scenario_workflow/run_stage.sh text eol=lf
-/scenario_workflow/job_example.pbs text eol=lf
+/NflowModel/scenario/run_stage.sh text eol=lf
+/NflowModel/scenario/job_example.pbs text eol=lf
+/VISIToRN/psubjob.sh text eol=lf
+
+# This checked runtime includes three historical plot sources with mixed line
+# endings. Stage and check out their original bytes on Windows and Linux.
+/NflowModel/coupled/** -text !eol
+/NflowModel/R/Visualization_Nmodel.r -text !eol
+/NflowModel/R/Visualization_Nmodel_newstyle.r -text !eol
+/NflowModel/R/input_data_config.R text eol=lf
+/VISIToRN/scenario/run_visitorn_scenarios.R text eol=lf
+/VISIToRN/nfert_potter.txt -text
+/VISIToRN/countrymasks.nc -text
+/VISIToRN/rivseq.05.bin -text
+
+# Preserve upstream inputs exactly, including their original CSV line endings.
+/NflowModel/data/** -text !eol
+/VISIToRN/Data_pd/*.rdat -text !eol
+/VISIToRN/Data_pd/*.gdx -text !eol
+/VISIToRN/Data_pd/*.csv -text !eol
+/VISIToRN/Data_pd/*.map -text !eol
+/VISIToRN/*.nc -text !eol
+/VISIToRN/*.gdx -text !eol
+/VISIToRN/*.csv -text !eol
+/VISIToRN/*.asc -text !eol
+/VISIToRN/*.txt -text !eol
+/VISIToRN/*.dat -text !eol

@@ -50,6 +50,36 @@ library(terra)
 if (!exists("nflow_impute_body_weight", mode = "function")) {
   source("manure_future_helpers.R", local = environment())
 }
+if (!exists("nflow_resolve_input_file", mode = "function")) {
+  source("input_data_config.R", local = environment())
+}
+
+nflow_assert_unique_keys <- function(data, keys, label) {
+  missing_keys <- setdiff(keys, names(data))
+  if (length(missing_keys) > 0) {
+    stop(label, " is missing join key(s): ", paste(missing_keys, collapse = ", "))
+  }
+  duplicate_rows <- duplicated(data[keys]) | duplicated(data[keys], fromLast = TRUE)
+  if (any(duplicate_rows)) {
+    duplicate_key_count <- nrow(unique(data[duplicate_rows, keys, drop = FALSE]))
+    example_keys <- utils::head(unique(data[duplicate_rows, keys, drop = FALSE]), 3)
+    example_text <- paste(
+      apply(example_keys, 1, function(x) paste(x, collapse = "/")),
+      collapse = ", "
+    )
+    stop(
+      label, " has ", sum(duplicate_rows), " rows in ", duplicate_key_count,
+      " duplicated ", paste(keys, collapse = "+"),
+      " key(s) (examples: ", example_text,
+      "); refusing a memory-intensive many-to-many join"
+    )
+  }
+  invisible(data)
+}
+
+nflow_replace_numeric_na <- function(data) {
+  data %>% mutate(across(where(is.numeric), ~ replace_na(.x, 0)))
+}
 
 read_plum_landuse <- function(gdx_file) {
   candidate_symbols <- c("VY_load", "VYL")
@@ -105,12 +135,15 @@ read_plum_landuse <- function(gdx_file) {
 if (!exists("SCENARIOset")) SCENARIOset <- "SSP2_BaU_NoCC"
 if (!exists("YEAR")) YEAR <- "2010"
 YEAR <- as.character(YEAR)
-SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
-  "Base"
-} else if (SCENARIOset == "SSP2_500C_CACN_NoCC") {
-  "500C"
+nflow_input_set <- nflow_get_input_set()
+nflow_scenario_spec <- nflow_scenario_input_spec(SCENARIOset)
+SCENARIOset2 <- if (
+  exists("NFLOW_DEPOSITION_PREFIX", inherits = FALSE) &&
+    nzchar(as.character(NFLOW_DEPOSITION_PREFIX)[1])
+) {
+  as.character(NFLOW_DEPOSITION_PREFIX)[1]
 } else {
-  SCENARIOset
+  nflow_scenario_spec$deposition_prefix
 }
 
 #Fertilizer input
@@ -198,7 +231,12 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     fert_crop_pasture_ratio7 <- fert_crop_pasture_ratio7[,c(1,5,6)]
 
     #Fertilizer amount data used as the result of AIM/Hub
-    Global_17 <- "../data/global_17_IAMC.gdx" #input data
+    Global_17 <- nflow_resolve_aimhub_file(
+      "../data",
+      SCENARIOset,
+      input_set = nflow_input_set
+    )
+    nflow_report_input_file("AIM-Hub", Global_17, nflow_input_set)
     Global_17_data <- gdxrrw::rgdx(Global_17)
     IAMC_Template <- rgdx.param(Global_17, 'IAMC_Template')
 
@@ -250,7 +288,12 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       rename(RegionCode = REMF)
 
     #Land cover ratio(LC/ΣlonlatLC) from AIM/PLUM
-    AIMPLUM_BaU <- file.path("../data", paste0("results_", SCENARIOset, ".gdx"))#input data
+    AIMPLUM_BaU <- nflow_resolve_plum_file(
+      "../data",
+      SCENARIOset,
+      input_set = nflow_input_set
+    )
+    nflow_report_input_file("AIM-PLUM", AIMPLUM_BaU, nflow_input_set)
     VY_load <- read_plum_landuse(AIMPLUM_BaU) %>%
       rename(G = i4)
 
@@ -519,33 +562,51 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     INfercroptotal <- INfercrop
     INferpastotal <- INferpas
 
-    INferdis <- yieldgrid3[, c(2,3,4,5)] %>%
-      full_join(VY_load_pas2[, c(2,4,5,6)], by = c("G","YEMF", "SCENARIO")) %>%
-      mutate(Fert_Use_Grid.y = ifelse(is.na(Fert_Use_Grid.y), 0, Fert_Use_Grid.y)) %>%
-      mutate(Fert_Use_Grid.x = ifelse(is.na(Fert_Use_Grid.x), 0, Fert_Use_Grid.x)) %>%
-      mutate(Fert_Use_Grid = Fert_Use_Grid.x + Fert_Use_Grid.y)
-    INferdis <- INferdis[, c(1,2,3,6)]
-
-    INfercropdis <- yieldgrid3[,c(2,3,4,5)]
-    INferpasdis <- VY_load_pas2[, c(2,4,5,6)]
+    # The latest AIM-PLUM output can contain additive contributions from more
+    # than one AIM region in a border grid. Aggregate those regional rows before
+    # joining cropland and pasture to avoid a many-to-many Cartesian product.
+    INfercropdis <- yieldgrid3 %>%
+      group_by(G, YEMF, SCENARIO) %>%
+      summarise(Fert_Use_Grid = sum(Fert_Use_Grid, na.rm = TRUE), .groups = "drop")
+    INferpasdis <- VY_load_pas2 %>%
+      group_by(G, YEMF, SCENARIO) %>%
+      summarise(Fert_Use_Grid = sum(Fert_Use_Grid, na.rm = TRUE), .groups = "drop")
+    nflow_assert_unique_keys(
+      INfercropdis,
+      c("SCENARIO", "YEMF", "G"),
+      "Cropland fertilizer grid input"
+    )
+    nflow_assert_unique_keys(
+      INferpasdis,
+      c("SCENARIO", "YEMF", "G"),
+      "Pasture fertilizer grid input"
+    )
+    INferdis <- INfercropdis %>%
+      rename(Fert_Use_Crop_Grid = Fert_Use_Grid) %>%
+      full_join(
+        INferpasdis %>% rename(Fert_Use_Pas_Grid = Fert_Use_Grid),
+        by = c("G", "YEMF", "SCENARIO")
+      ) %>%
+      mutate(
+        Fert_Use_Crop_Grid = replace_na(Fert_Use_Crop_Grid, 0),
+        Fert_Use_Pas_Grid = replace_na(Fert_Use_Pas_Grid, 0),
+        Fert_Use_Grid = Fert_Use_Crop_Grid + Fert_Use_Pas_Grid
+      ) %>%
+      select(G, YEMF, SCENARIO, Fert_Use_Grid)
 
 #INman
-    livestock_file <- file.path(
-      "../data",
-      paste0("livdis_", SCENARIOset, ".nc")
+    livestock_file <- nflow_resolve_livestock_file("../data", SCENARIOset)
+    nflow_report_input_file(
+      "AIM-PLUM livestock",
+      livestock_file,
+      nflow_input_set
     )
-    if (!file.exists(livestock_file)) {
-      stop("Livestock density file does not exist: ", livestock_file)
-    }
-    body_weight_file <- switch(
-      SCENARIOset,
-      SSP2_BaU_NoCC = "../data/BW_map_BaU.csv",
-      SSP2_500C_CACN_NoCC = "../data/BW_map_500C.csv",
-      stop("Unsupported GMD scenario for body weight: ", SCENARIOset)
+    body_weight_file <- nflow_resolve_body_weight_file("../data", SCENARIOset)
+    nflow_report_input_file(
+      "Livestock body weight",
+      body_weight_file,
+      nflow_input_set
     )
-    if (!file.exists(body_weight_file)) {
-      stop("Livestock body-weight file does not exist: ", body_weight_file)
-    }
 
     livdis_nc <- nc_open(livestock_file)
     lon <- ncvar_get(livdis_nc, "lon")
@@ -1064,8 +1125,26 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       )
 
 #N deposition
-    nc <- nc_open(file.path("../data", paste0("0505NDRYMON_", SCENARIOset2, YEAR, ".nc"))) #input data(dry) #mg/m2/year
-    nc2 <- nc_open(file.path("../data", paste0("0505NWETMON_", SCENARIOset2, YEAR, ".nc"))) #input data(dry) #mg/year/4x5grid
+    dry_deposition_file <- nflow_resolve_deposition_file(
+      "../data", SCENARIOset, YEAR, "dry",
+      deposition_prefix = SCENARIOset2
+    )
+    wet_deposition_file <- nflow_resolve_deposition_file(
+      "../data", SCENARIOset, YEAR, "wet",
+      deposition_prefix = SCENARIOset2
+    )
+    nflow_report_input_file(
+      "GEOS-Chem dry deposition",
+      dry_deposition_file,
+      nflow_input_set
+    )
+    nflow_report_input_file(
+      "GEOS-Chem wet deposition",
+      wet_deposition_file,
+      nflow_input_set
+    )
+    nc <- nc_open(dry_deposition_file) #mg/m2/year
+    nc2 <- nc_open(wet_deposition_file) #mg/year/4x5grid
     ncdims <- names(nc$dim) #get netcdf dimensions
     timevar <- ncdims[which(ncdims %in% c("time", "Time", "datetime", "Datetime", "date", "Date"))[1]] #find time variable
     variablelist <- names(nc$var)
@@ -1219,18 +1298,30 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
           N_deposition_Crop = ifelse(is.na(N_deposition_Crop), 0, N_deposition_Crop),
           N_deposition_Pas  = ifelse(is.na(N_deposition_Pas), 0, N_deposition_Pas),
           N_deposition_grid = N_deposition_Crop + N_deposition_Pas
-        ) %>% 
-        select(YEMF, G, N_deposition_grid)
+        ) %>%
+        group_by(YEMF, G) %>%
+        summarise(
+          N_deposition_grid = sum(N_deposition_grid, na.rm = TRUE),
+          .groups = "drop"
+        )
 
     INdepcropdis <- INdep[, c(2,3,4,5)] %>%
       left_join(MAP_GIJ, by = c("lat", "lon")) %>%
-      rename(YEMF = i2)
-    INdepcropdis <- INdepcropdis[,c(1,4,5)]
+      rename(YEMF = i2) %>%
+      group_by(YEMF, G) %>%
+      summarise(
+        N_deposition_Crop = sum(N_deposition_Crop, na.rm = TRUE),
+        .groups = "drop"
+      )
 
     INdeppasdis <- INdep[, c(2,3,4,6)] %>%
       left_join(MAP_GIJ, by = c("lat", "lon")) %>%
-      rename(YEMF = i2)
-    INdeppasdis <- INdeppasdis[,c(1,4,5)]
+      rename(YEMF = i2) %>%
+      group_by(YEMF, G) %>%
+      summarise(
+        N_deposition_Pas = sum(N_deposition_Pas, na.rm = TRUE),
+        .groups = "drop"
+      )
 
     rm(list = ls(pattern = "^varx"))
 
@@ -1264,7 +1355,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       full_join(LUGRID2, c("i1", "i2", "lat", "lon")) %>%
       full_join(LUGRID3, c("i1", "i2", "lat", "lon")) %>%
       mutate(N_fix = N_fix_A+N_fix_B+N_fix_C)
-    NFIXCROP0[is.na(NFIXCROP0)] <- 0
+    NFIXCROP0 <- nflow_replace_numeric_na(NFIXCROP0)
     NFIXCROP <- NFIXCROP0[, c("i1", "i2", "lat", "lon", "N_fix")] %>%
       rename(N_fix_crop = N_fix)
 
@@ -1273,7 +1364,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
 
     NFIXTOTAL <- NFIXCROP %>%
     full_join(NFIXPAS, by = c("i1","i2","lat","lon"))
-    NFIXTOTAL[is.na(NFIXTOTAL)] <- 0
+    NFIXTOTAL <- nflow_replace_numeric_na(NFIXTOTAL)
 
     INfix <- NFIXTOTAL %>%
       group_by(i2) %>%
@@ -1292,19 +1383,22 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
 
     INfixdis <- NFIXTOTAL %>%
       mutate(N_fix = N_fix_crop+N_fix_pas) %>%
-      left_join(MAP_GIJ, by = c("lat", "lon"))
-    INfixdis <- INfixdis[, c(2,7,8)] %>%
-      rename(YEMF = i2) %>%
-      mutate(N_fix = ifelse(is.na(N_fix), 0, N_fix))
+      left_join(MAP_GIJ, by = c("lat", "lon")) %>%
+      transmute(YEMF = i2, G, N_fix = replace_na(N_fix, 0)) %>%
+      group_by(YEMF, G) %>%
+      summarise(N_fix = sum(N_fix, na.rm = TRUE), .groups = "drop")
 
     INfixcropdis <- NFIXCROP %>%
-      left_join(MAP_GIJ, by = c("lat", "lon"))
-    INfixcropdis <- INfixcropdis[,c(2,5,6)]
-    INfixcropdis[is.na(INfixcropdis)] <- 0
+      left_join(MAP_GIJ, by = c("lat", "lon")) %>%
+      transmute(YEMF = i2, G, N_fix_crop = replace_na(N_fix_crop, 0)) %>%
+      group_by(YEMF, G) %>%
+      summarise(N_fix_crop = sum(N_fix_crop, na.rm = TRUE), .groups = "drop")
 
     INfixpasdis <- NFIXPAS %>%
-      left_join(MAP_GIJ, by = c("lat", "lon"))
-    INfixpasdis <- INfixpasdis[,c(2,5,6)]
+      left_join(MAP_GIJ, by = c("lat", "lon")) %>%
+      transmute(YEMF = i2, G, N_fix_pas = replace_na(N_fix_pas, 0)) %>%
+      group_by(YEMF, G) %>%
+      summarise(N_fix_pas = sum(N_fix_pas, na.rm = TRUE), .groups = "drop")
 
 #Residue output
     ResidueN_by_Crop <- yieldgrid_save_combined[, c(1,2,4,6,8,10,12,14,15)] %>% #t
@@ -1313,7 +1407,8 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       ALL_Yield_C_B = ALL_Yield_C_B*1.6*2*0.372/1000000000,
       ALL_Yield_GRO = ALL_Yield_GRO*1.2*9.61*0.86/1000000000,
       ALL_Yield_OSD = ALL_Yield_OSD*1.5*15.95*0.8855/1000000000,
-      ALL_Yield_OTH_A = ALL_Yield_OTH_A*2.89*0.4*0.876/1000000000) #TgN
+      ALL_Yield_OTH_A = ALL_Yield_OTH_A*2.89*0.4*0.876/1000000000) %>% #TgN
+      filter(as.integer(as.character(Year)) == as.integer(YEAR))
 
     ResidueN_by_Crop2 <- ResidueN_by_Crop
 
@@ -1339,8 +1434,9 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       mutate(OUTresgrid = ALL_Yield_PDR+ALL_Yield_C_B+ALL_Yield_GRO+ALL_Yield_OSD+ALL_Yield_OTH_A+ALL_Yield_WHT)%>%
       rename(YEMF = Year) %>%
       left_join(Rate_df2, by = c("YEMF", "RegionCode")) %>%
-      mutate(OUTresgrid = OUTresgrid*R)
-    OUTresdis <- OUTresdis[, c(2,9,10)] 
+      mutate(OUTresgrid = OUTresgrid*R) %>%
+      group_by(G, YEMF) %>%
+      summarise(OUTresgrid = sum(OUTresgrid, na.rm = TRUE), .groups = "drop")
     
     
 
@@ -1375,41 +1471,64 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
 
     INfercrop <- INfercropex
 
-    INferdisex <- ResidueN_by_Crop %>%
-      mutate(ALL_Yield_Total = ALL_Yield_PDR+ALL_Yield_C_B+ALL_Yield_GRO+ALL_Yield_OSD+ALL_Yield_OTH_A+ALL_Yield_WHT) %>%
-      mutate(INfer_EX = case_when(
-        RegionCode %in% c("USA", "XE25", "XER", "TUR", "XOC", "JPN", "CAN", "XAF")~ ALL_Yield_Total * 0.65,
-        RegionCode %in% c("CHN", "IND", "XSE", "XSA", "BRA", "XLM", "CIS", "XME", "XNF")~ ALL_Yield_Total * 0.50)) %>%
-     left_join(Rate_df3, by = c("Year", "RegionCode")) %>%
-         mutate(INfer_EX = INfer_EX*R) %>%
-      rename(YEMF = Year) %>%
-      full_join(INferdis, by = c("G", "YEMF"))
-    INferdisex[is.na(INferdisex)] <- 0
-    INferdisex <- INferdisex %>%
-      mutate(Fert_Use_Grid = Fert_Use_Grid + INfer_EX) %>%
-      select(G, YEMF, SCENARIO.y, Fert_Use_Grid) %>%
-      rename(SCENARIO = SCENARIO.y)
-      
-    INferdis <- INferdisex
-
-    INfercropdisex <- ResidueN_by_Crop %>%
+    # Aggregate returned crop-residue N before adding it to fertilizer. Border
+    # grids can have multiple regional rows, while fertilizer is already one
+    # row per grid-year; joining first would repeat the fertilizer value.
+    residue_reuse_grid <- ResidueN_by_Crop %>%
       mutate(ALL_Yield_Total = ALL_Yield_PDR+ALL_Yield_C_B+ALL_Yield_GRO+ALL_Yield_OSD+ALL_Yield_OTH_A+ALL_Yield_WHT) %>%
       mutate(INfer_EX = case_when(
         RegionCode %in% c("USA", "XE25", "XER", "TUR", "XOC", "JPN", "CAN", "XAF")~ ALL_Yield_Total * 0.65,
         RegionCode %in% c("CHN", "IND", "XSE", "XSA", "BRA", "XLM", "CIS", "XME", "XNF")~ ALL_Yield_Total * 0.50)) %>%
       left_join(Rate_df3, by = c("Year", "RegionCode")) %>%
-         mutate(INfer_EX = INfer_EX*R) %>%
+      mutate(INfer_EX = INfer_EX*R) %>%
       rename(YEMF = Year) %>%
-      full_join(INfercropdis, by = c("G", "YEMF"))
-    INfercropdisex[is.na(INfercropdisex)] <- 0
-    INfercropdisex <- INfercropdisex %>%
-      mutate(Fert_Use_Grid = Fert_Use_Grid + INfer_EX) %>%
-      select(G, YEMF, SCENARIO.y, Fert_Use_Grid) %>%
-      rename(SCENARIO = SCENARIO.y)
-      
-    INfercropdis <- INfercropdisex
+      group_by(G, YEMF) %>%
+      summarise(INfer_EX = sum(INfer_EX, na.rm = TRUE), .groups = "drop")
 
+    INferdis <- INferdis %>%
+      left_join(residue_reuse_grid, by = c("G", "YEMF")) %>%
+      mutate(
+        INfer_EX = replace_na(INfer_EX, 0),
+        Fert_Use_Grid = Fert_Use_Grid + INfer_EX
+      ) %>%
+      select(G, YEMF, SCENARIO, Fert_Use_Grid)
 
+    INfercropdis <- INfercropdis %>%
+      left_join(residue_reuse_grid, by = c("G", "YEMF")) %>%
+      mutate(
+        INfer_EX = replace_na(INfer_EX, 0),
+        Fert_Use_Grid = Fert_Use_Grid + INfer_EX
+      ) %>%
+      select(G, YEMF, SCENARIO, Fert_Use_Grid)
+
+    # Production-based cropland recovery, before any input-dependent limiter.
+    # Use this same grid for estimating fertilizer and for the later outputs.
+    Crop_N <- yieldgrid_save_combined[, c(1,2,4,6,8,10,12,14,15)] %>% #t
+      mutate(ALL_Yield_PDR = ALL_Yield_PDR*12.44*0.85/1000000000,
+      ALL_Yield_WHT = ALL_Yield_WHT*20.69*0.865/1000000000,
+      ALL_Yield_C_B = ALL_Yield_C_B*3.52*0.372/1000000000,
+      ALL_Yield_GRO = ALL_Yield_GRO*13.12*0.86/1000000000,
+      ALL_Yield_OSD = ALL_Yield_OSD*40.9*0.8855/1000000000,
+      ALL_Yield_OTH_A = ALL_Yield_OTH_A*2.81*0.876/1000000000) %>% #TgN
+      filter(as.integer(as.character(Year)) == as.integer(YEAR))
+
+    OUTcropcropdis <- Crop_N %>%
+      rename(YEMF = Year)
+    OUTcropcropdis <- nflow_replace_numeric_na(OUTcropcropdis)
+    OUTcropcropdis <- OUTcropcropdis %>%
+      mutate(CropN = ALL_Yield_PDR+ALL_Yield_C_B+ALL_Yield_GRO+ALL_Yield_OSD+ALL_Yield_OTH_A+ALL_Yield_WHT) %>%
+      select(RegionCode, G, YEMF, CropN)
+    OUTcropcropdis <- OUTcropcropdis %>%
+      left_join(Rate_df2, by = c("YEMF", "RegionCode")) %>%
+      mutate(CropN = CropN*R) %>%
+      group_by(G, YEMF) %>%
+      summarise(CropN = sum(CropN, na.rm = TRUE), .groups = "drop")
+
+    # The scenario runner supplies this switch only for the optional method.
+    # Set fertilizer before gas partitioning, pasture recovery and leaching.
+    if (isTRUE(get0("NFLOW_USE_NUE2010_FERT", envir = environment(), inherits = FALSE))) {
+      nflow_set_nue2010_fertilizer(environment(), as.integer(YEAR), SCENARIOset, OUTcropcropdis)
+    }
 
 #Gas output
     #socref <- rast("../data/socref.tif")
@@ -1443,7 +1562,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       
     SOC_Fert <- SOC_Fert  %>%
       full_join(INmandis, by = c("G", "YEMF", "SCENARIO"))
-    SOC_Fert[is.na(SOC_Fert)] <- 0
+    SOC_Fert <- nflow_replace_numeric_na(SOC_Fert)
     SOC_Fert <- SOC_Fert %>%
       mutate(Fert_Use_Grid = ((Fert_Use_Grid+ManureGrid)*1000000000)/(GA)) %>% #kgN/ha
       mutate(SOC = (SOC/1.6)*100/3000)  #% #1.6g/cm3
@@ -1453,7 +1572,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       left_join(resampled_df2, by = "G") %>%
       left_join(VY_load_CropPas, by = c( "G", "YEMF")) %>%
       full_join(INmancropdis, by = c("G", "YEMF", "SCENARIO"))
-    SOC_Fertcrop[is.na(SOC_Fertcrop)] <- 0
+    SOC_Fertcrop <- nflow_replace_numeric_na(SOC_Fertcrop)
     SOC_Fertcrop <- SOC_Fertcrop %>%
       mutate(Fert_Use_Grid = ((Fert_Use_Grid+ManureCropGrid)*1000000000)/(GA)) %>% #kgN/ha
       mutate(SOC = (SOC/1.6)*100/3000)  #% #1.6g/cm3
@@ -1464,7 +1583,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       left_join(resampled_df2, by = "G") %>%
       left_join(VY_load_CropPas, by = c("G", "YEMF")) %>%
       full_join(INmanpasdis, by = c("G", "YEMF", "SCENARIO"))
-    SOC_Fertpas[is.na(SOC_Fertpas)] <- 0
+    SOC_Fertpas <- nflow_replace_numeric_na(SOC_Fertpas)
     SOC_Fertpas <- SOC_Fertpas %>%
       mutate(Fert_Use_Grid = ((Fert_Use_Grid+ManurePasGrid)*1000000000)/(GA)) %>% #kgN/ha
       mutate(SOC = (SOC/1.6)*100/3000)  #% #1.6g/cm3
@@ -1532,25 +1651,25 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     OUTgasdis <- SOC_Fert_P %>%
       mutate(OUTgasgrid = ((0.025+0.000855*PREC+0.01725*Fert_Use_Grid+0.117*SOC)+(0.025+0.000855*PREC+0.01725*Fert_Use_Grid+0.117*SOC)*(14/8)+0.113*Fert_Use_Grid)*GA/1000000000) #TgN/year
     OUTgasdis <- OUTgasdis[, c(1,2,3,8)]
-    OUTgasdis[is.na(OUTgasdis)] <- 0
+    OUTgasdis <- nflow_replace_numeric_na(OUTgasdis)
 
     OUTgascropdis <- SOC_Fertcrop_P %>%
       full_join(SOC_Fertpas_P, by = c("YEMF", "G", "SCENARIO", "SOC", "GA", "PREC")) 
-    OUTgascropdis[is.na(OUTgascropdis)] <- 0
+    OUTgascropdis <- nflow_replace_numeric_na(OUTgascropdis)
     OUTgascropdis <- OUTgascropdis %>%
       mutate(OUTgascropgrid = (((0.025+0.000855*PREC+0.117*SOC)*(Fert_Use_Grid.x/(Fert_Use_Grid.x+Fert_Use_Grid.y))+0.01725*Fert_Use_Grid.x)
       +((0.025+0.000855*PREC+0.117*SOC)*(Fert_Use_Grid.x/(Fert_Use_Grid.x+Fert_Use_Grid.y))+0.01725*Fert_Use_Grid.x)*(14/8)+0.113*Fert_Use_Grid.x)*GA/1000000000) #TgN/year
     OUTgascropdis <- OUTgascropdis[, c(1,2,3,9)]
-    OUTgascropdis[is.na(OUTgascropdis)] <- 0
+    OUTgascropdis <- nflow_replace_numeric_na(OUTgascropdis)
 
     OUTgaspasdis <- SOC_Fertpas_P %>%
       full_join(SOC_Fertcrop_P, by = c("YEMF", "G", "SCENARIO", "SOC", "GA", "PREC")) 
-    OUTgaspasdis[is.na(OUTgaspasdis)] <- 0
+    OUTgaspasdis <- nflow_replace_numeric_na(OUTgaspasdis)
     OUTgaspasdis <- OUTgaspasdis  %>%
       mutate(OUTgaspasgrid = (((0.025+0.000855*PREC+0.117*SOC)*(Fert_Use_Grid.x/(Fert_Use_Grid.x+Fert_Use_Grid.y))+0.01725*Fert_Use_Grid.x)
       +((0.025+0.000855*PREC+0.117*SOC)*(Fert_Use_Grid.x/(Fert_Use_Grid.x+Fert_Use_Grid.y))+0.01725*Fert_Use_Grid.x)*(14/8)+0.113*Fert_Use_Grid.x)*GA/1000000000) #TgN/year
     OUTgaspasdis <- OUTgaspasdis[, c(1,2,3,9)]
-    OUTgaspasdis[is.na(OUTgaspasdis)] <- 0
+    OUTgaspasdis <- nflow_replace_numeric_na(OUTgaspasdis)
 
     OUTgas <- OUTgasdis %>%
       group_by(YEMF, SCENARIO) %>%
@@ -1568,23 +1687,23 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     OUTgasdis_NOx <- SOC_Fert_P %>%
       mutate(OUTgasgrid = ((0.025+0.000855*PREC+0.01725*Fert_Use_Grid+0.117*SOC))*GA/1000000000) #TgN/year
     OUTgasdis_NOx <- OUTgasdis_NOx[, c(1,2,3,8)]
-    OUTgasdis_NOx[is.na(OUTgasdis_NOx)] <- 0
+    OUTgasdis_NOx <- nflow_replace_numeric_na(OUTgasdis_NOx)
 
     OUTgascropdis_NOx <- SOC_Fertcrop_P %>%
       full_join(SOC_Fertpas_P, by = c("YEMF", "G", "SCENARIO", "SOC", "GA", "PREC")) 
-    OUTgascropdis_NOx[is.na(OUTgascropdis_NOx)] <- 0
+    OUTgascropdis_NOx <- nflow_replace_numeric_na(OUTgascropdis_NOx)
     OUTgascropdis_NOx <- OUTgascropdis_NOx %>%
       mutate(OUTgascropgrid = (((0.025+0.000855*PREC+0.117*SOC)*(Fert_Use_Grid.x/(Fert_Use_Grid.x+Fert_Use_Grid.y))+0.01725*Fert_Use_Grid.x))*GA/1000000000) #TgN/year
     OUTgascropdis_NOx <- OUTgascropdis_NOx[, c(1,2,3,9)]
-    OUTgascropdis_NOx[is.na(OUTgascropdis_NOx)] <- 0
+    OUTgascropdis_NOx <- nflow_replace_numeric_na(OUTgascropdis_NOx)
 
     OUTgaspasdis_NOx <- SOC_Fertpas_P %>%
       full_join(SOC_Fertcrop_P, by = c("YEMF", "G", "SCENARIO", "SOC", "GA", "PREC")) 
-    OUTgaspasdis_NOx[is.na(OUTgaspasdis_NOx)] <- 0
+    OUTgaspasdis_NOx <- nflow_replace_numeric_na(OUTgaspasdis_NOx)
     OUTgaspasdis_NOx <- OUTgaspasdis_NOx  %>%
       mutate(OUTgaspasgrid = (((0.025+0.000855*PREC+0.117*SOC)*(Fert_Use_Grid.x/(Fert_Use_Grid.x+Fert_Use_Grid.y))+0.01725*Fert_Use_Grid.x))*GA/1000000000) #TgN/year
     OUTgaspasdis_NOx <- OUTgaspasdis_NOx[, c(1,2,3,9)]
-    OUTgaspasdis_NOx[is.na(OUTgaspasdis_NOx)] <- 0
+    OUTgaspasdis_NOx <- nflow_replace_numeric_na(OUTgaspasdis_NOx)
 
     OUTgas_NOx <- OUTgasdis_NOx %>%
       group_by(YEMF, SCENARIO) %>%
@@ -1601,23 +1720,23 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     OUTgasdis_NH3 <- SOC_Fert_P %>%
       mutate(OUTgasgrid = ((0.113*Fert_Use_Grid))*GA/1000000000) #TgN/year
     OUTgasdis_NH3 <- OUTgasdis_NH3[, c(1,2,3,8)]
-    OUTgasdis_NH3[is.na(OUTgasdis_NH3)] <- 0
+    OUTgasdis_NH3 <- nflow_replace_numeric_na(OUTgasdis_NH3)
 
     OUTgascropdis_NH3 <- SOC_Fertcrop_P %>%
       full_join(SOC_Fertpas_P, by = c("YEMF", "G", "SCENARIO", "SOC", "GA", "PREC")) 
-    OUTgascropdis_NH3[is.na(OUTgascropdis_NH3)] <- 0
+    OUTgascropdis_NH3 <- nflow_replace_numeric_na(OUTgascropdis_NH3)
     OUTgascropdis_NH3 <- OUTgascropdis_NH3 %>%
       mutate(OUTgascropgrid = ((0.113*Fert_Use_Grid.x))*GA/1000000000) #TgN/year
     OUTgascropdis_NH3 <- OUTgascropdis_NH3[, c(1,2,3,9)]
-    OUTgascropdis_NH3[is.na(OUTgascropdis_NH3)] <- 0
+    OUTgascropdis_NH3 <- nflow_replace_numeric_na(OUTgascropdis_NH3)
 
     OUTgaspasdis_NH3 <- SOC_Fertpas_P %>%
       full_join(SOC_Fertcrop_P, by = c("YEMF", "G", "SCENARIO", "SOC", "GA", "PREC")) 
-    OUTgaspasdis_NH3[is.na(OUTgaspasdis_NH3)] <- 0
+    OUTgaspasdis_NH3 <- nflow_replace_numeric_na(OUTgaspasdis_NH3)
     OUTgaspasdis_NH3 <- OUTgaspasdis_NH3  %>%
       mutate(OUTgaspasgrid = ((0.113*Fert_Use_Grid.x)*GA/1000000000)) #TgN/year
     OUTgaspasdis_NH3 <- OUTgaspasdis_NH3[, c(1,2,3,9)]
-    OUTgaspasdis_NH3[is.na(OUTgaspasdis_NH3)] <- 0
+    OUTgaspasdis_NH3 <- nflow_replace_numeric_na(OUTgaspasdis_NH3)
 
     OUTgas_NH3 <- OUTgasdis_NH3 %>%
       group_by(YEMF, SCENARIO) %>%
@@ -1634,23 +1753,23 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     OUTgasdis_N2 <- SOC_Fert_P %>%
       mutate(OUTgasgrid = ((0.025+0.000855*PREC+0.01725*Fert_Use_Grid+0.117*SOC)*(14/8))*GA/1000000000) #TgN/year
     OUTgasdis_N2 <- OUTgasdis_N2[, c(1,2,3,8)]
-    OUTgasdis_N2[is.na(OUTgasdis_N2)] <- 0
+    OUTgasdis_N2 <- nflow_replace_numeric_na(OUTgasdis_N2)
 
     OUTgascropdis_N2 <- SOC_Fertcrop_P %>%
       full_join(SOC_Fertpas_P, by = c("YEMF", "G", "SCENARIO", "SOC", "GA", "PREC")) 
-    OUTgascropdis_N2[is.na(OUTgascropdis_N2)] <- 0
+    OUTgascropdis_N2 <- nflow_replace_numeric_na(OUTgascropdis_N2)
     OUTgascropdis_N2 <- OUTgascropdis_N2 %>%
       mutate(OUTgascropgrid = (((0.025+0.000855*PREC+0.117*SOC)*(Fert_Use_Grid.x/(Fert_Use_Grid.x+Fert_Use_Grid.y))+0.01725*Fert_Use_Grid.x)*(14/8))*GA/1000000000) #TgN/year
     OUTgascropdis_N2 <- OUTgascropdis_N2[, c(1,2,3,9)]
-    OUTgascropdis_N2[is.na(OUTgascropdis_N2)] <- 0
+    OUTgascropdis_N2 <- nflow_replace_numeric_na(OUTgascropdis_N2)
 
     OUTgaspasdis_N2 <- SOC_Fertpas_P %>%
       full_join(SOC_Fertcrop_P, by = c("YEMF", "G", "SCENARIO", "SOC", "GA", "PREC")) 
-    OUTgaspasdis_N2[is.na(OUTgaspasdis_N2)] <- 0
+    OUTgaspasdis_N2 <- nflow_replace_numeric_na(OUTgaspasdis_N2)
     OUTgaspasdis_N2 <- OUTgaspasdis_N2  %>%
       mutate(OUTgaspasgrid = (((0.025+0.000855*PREC+0.117*SOC)*(Fert_Use_Grid.x/(Fert_Use_Grid.x+Fert_Use_Grid.y))+0.01725*Fert_Use_Grid.x)*(14/8))*GA/1000000000) #TgN/year
     OUTgaspasdis_N2 <- OUTgaspasdis_N2[, c(1,2,3,9)]
-    OUTgaspasdis_N2[is.na(OUTgaspasdis_N2)] <- 0
+    OUTgaspasdis_N2 <- nflow_replace_numeric_na(OUTgaspasdis_N2)
 
     OUTgas_N2 <- OUTgasdis_N2 %>%
       group_by(YEMF, SCENARIO) %>%
@@ -1665,26 +1784,26 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       summarise(OUTgaspas = sum(OUTgaspasgrid, na.rm = TRUE))
 
 
-#Crop output
-    Crop_N <- yieldgrid_save_combined[, c(1,2,4,6,8,10,12,14,15)] %>% #t
-      mutate(ALL_Yield_PDR = ALL_Yield_PDR*12.44*0.85/1000000000,
-      ALL_Yield_WHT = ALL_Yield_WHT*20.69*0.865/1000000000,
-      ALL_Yield_C_B = ALL_Yield_C_B*3.52*0.372/1000000000,
-      ALL_Yield_GRO = ALL_Yield_GRO*13.12*0.86/1000000000,
-      ALL_Yield_OSD = ALL_Yield_OSD*40.9*0.8855/1000000000,
-      ALL_Yield_OTH_A = ALL_Yield_OTH_A*2.81*0.876/1000000000) #TgN
-
     #Scenario
     INferdis <- INferdis %>%
-      filter(SCENARIO %in% SCENARIOset) #scenario
+      filter(
+        SCENARIO %in% SCENARIOset,
+        as.integer(YEMF) == as.integer(YEAR)
+      ) #scenario and model year
     INferdis <- INferdis[, c(1,2,4)]
 
     INfercropdis <- INfercropdis %>%
-      filter(SCENARIO %in% SCENARIOset) #scenario
+      filter(
+        SCENARIO %in% SCENARIOset,
+        as.integer(YEMF) == as.integer(YEAR)
+      ) #scenario and model year
     INfercropdis <- INfercropdis[, c(1,2,4)]
 
     INferpasdis <- INferpasdis %>%
-      filter(SCENARIO %in% SCENARIOset) #scenario
+      filter(
+        SCENARIO %in% SCENARIOset,
+        as.integer(YEMF) == as.integer(YEAR)
+      ) #scenario and model year
     INferpasdis <- INferpasdis[, c(1,2,4)]
 
     INmandis <- INmandis %>%
@@ -1700,46 +1819,67 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     INmanpasdis <- INmanpasdis[, c(1,2,4)]
 
     OUTgasdis <- OUTgasdis %>%
-      filter(SCENARIO %in% SCENARIOset) #scenario
+      filter(
+        SCENARIO %in% SCENARIOset,
+        as.integer(YEMF) == as.integer(YEAR)
+      ) #scenario and model year
     OUTgasdis <- OUTgasdis[, c(1,2,4)]
 
     OUTgaspasdis <- OUTgaspasdis %>%
-      filter(SCENARIO %in% SCENARIOset) #scenario
+      filter(
+        SCENARIO %in% SCENARIOset,
+        as.integer(YEMF) == as.integer(YEAR)
+      ) #scenario and model year
     OUTgaspasdis <- OUTgaspasdis[, c(1,2,4)]
 
     OUTgascropdis <- OUTgascropdis %>%
-      filter(SCENARIO %in% SCENARIOset) #scenario
+      filter(
+        SCENARIO %in% SCENARIOset,
+        as.integer(YEMF) == as.integer(YEAR)
+      ) #scenario and model year
     OUTgascropdis <- OUTgascropdis[, c(1,2,4)]
+    nflow_assert_unique_keys(OUTgasdis, c("YEMF", "G"), "Total gaseous-loss grid output")
+    nflow_assert_unique_keys(OUTgascropdis, c("YEMF", "G"), "Cropland gaseous-loss grid output")
+    nflow_assert_unique_keys(OUTgaspasdis, c("YEMF", "G"), "Pasture gaseous-loss grid output")
 
     INdepdis$YEMF <- as.integer(YEAR) #Substitute variable
+    INfixdis <- INfixdis %>%
+      filter(as.integer(YEMF) == as.integer(YEAR))
+    INfixcropdis <- INfixcropdis %>%
+      filter(as.integer(YEMF) == as.integer(YEAR))
+    INfixpasdis <- INfixpasdis %>%
+      filter(as.integer(YEMF) == as.integer(YEAR))
+    nflow_assert_unique_keys(INferdis, c("YEMF", "G"), "Synthetic fertilizer grid input")
+    nflow_assert_unique_keys(INmandis, c("YEMF", "G"), "Manure grid input")
+    nflow_assert_unique_keys(INdepdis, c("YEMF", "G"), "N-deposition grid input")
+    nflow_assert_unique_keys(INfixdis, c("YEMF", "G"), "N-fixation grid input")
     Inputdis <- INferdis %>%
       full_join(INmandis, by = c("YEMF", "G")) %>%
       full_join(INdepdis, by = c("YEMF", "G")) %>%
       full_join(INfixdis, by = c("YEMF", "G"))
-    Inputdis[is.na(Inputdis)] <- 0
+    Inputdis <- nflow_replace_numeric_na(Inputdis)
     Inputdis <- Inputdis %>%
       mutate(Input = Fert_Use_Grid+ManureGrid+N_deposition_grid+N_fix)
     Inputdis <- Inputdis[, c(1,2,7)]
 
-    INfixpasdis <- INfixpasdis %>%
-      rename(YEMF = i2)
-    INfixcropdis <- INfixcropdis %>%
-      rename(YEMF = i2)
+    INdeppasdis <- nflow_replace_numeric_na(INdeppasdis)
 
-    INdeppasdis[is.na(INdeppasdis)] <- 0
-
+    nflow_assert_unique_keys(INferpasdis, c("YEMF", "G"), "Pasture fertilizer grid input")
+    nflow_assert_unique_keys(INmanpasdis, c("YEMF", "G"), "Pasture manure grid input")
+    nflow_assert_unique_keys(INdeppasdis, c("YEMF", "G"), "Pasture N-deposition grid input")
+    nflow_assert_unique_keys(INfixpasdis, c("YEMF", "G"), "Pasture N-fixation grid input")
     Inputpasdis <- INferpasdis %>%
       full_join(INmanpasdis, by = c("YEMF", "G")) %>%
       full_join(INdeppasdis, by = c("YEMF", "G")) %>%
       full_join(INfixpasdis, by = c("YEMF", "G"))
-    Inputpasdis[is.na(Inputpasdis)] <- 0
+    Inputpasdis <- nflow_replace_numeric_na(Inputpasdis)
     Inputpasdis <- Inputpasdis %>%
       mutate(Input = Fert_Use_Grid+ManurePasGrid+N_deposition_Pas+N_fix_pas)
     Inputpasdis <- Inputpasdis[,c(1,2,7)]
 
     OUTcroppas <- Inputpasdis %>%
       full_join(OUTgaspasdis, by = c("YEMF", "G"))
-    OUTcroppas[is.na(OUTcroppas)] <- 0
+    OUTcroppas <- nflow_replace_numeric_na(OUTcroppas)
     OUTcroppas <- OUTcroppas %>%
       mutate(OUTcroppas = (Input-OUTgaspasgrid)*0.6)
     OUTcroppas <- OUTcroppas[,c(1,2,5)]
@@ -1747,35 +1887,27 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     OUTcropdis <- Crop_N %>%
       rename(YEMF = Year) %>%
       full_join(OUTcroppas, by = c("G", "YEMF"))
-    OUTcropdis[is.na(OUTcropdis)] <- 0
+    OUTcropdis <- nflow_replace_numeric_na(OUTcropdis)
     OUTcropdis <- OUTcropdis %>%
       mutate(CropN = ALL_Yield_PDR+ALL_Yield_C_B+ALL_Yield_GRO+ALL_Yield_OSD+ALL_Yield_OTH_A+ALL_Yield_WHT+OUTcroppas)
     OUTcropdis <- OUTcropdis[, c(2,9,11)]
 
-    OUTcropcropdis <- Crop_N %>%
-      rename(YEMF = Year)
-    OUTcropcropdis[is.na(OUTcropcropdis)] <- 0
-    OUTcropcropdis <- OUTcropcropdis %>%
-      mutate(CropN = ALL_Yield_PDR+ALL_Yield_C_B+ALL_Yield_GRO+ALL_Yield_OSD+ALL_Yield_OTH_A+ALL_Yield_WHT) %>%
-      select(RegionCode, G, YEMF, CropN)
-
     OUTcroppasdis <- OUTcroppas
-
-
-
-    OUTcropcropdis <- OUTcropcropdis %>%
-      left_join(Rate_df2, by = c("YEMF", "RegionCode")) %>%
-      mutate(CropN = CropN*R) %>%
-      select(G, YEMF, CropN)
 
     OUTcropdis <- OUTcropcropdis %>%
       full_join(OUTcroppasdis, by = c("G", "YEMF"))
-    OUTcropdis[is.na(OUTcropdis)] <- 0
+    OUTcropdis <- nflow_replace_numeric_na(OUTcropdis)
     OUTcropdis <- OUTcropdis %>%
       mutate(CropN = CropN + OUTcroppas) %>%
       select(YEMF, G, CropN)
 
-    #NUE limit
+    #NUE limit. The old fertilizer formulation is retained, but each grid-year
+    # table must be unique before the limiter joins them.
+    nflow_assert_unique_keys(Inputdis, c("YEMF", "G"), "Total N-input grid")
+    nflow_assert_unique_keys(OUTcropdis, c("YEMF", "G"), "Crop-N recovery grid output")
+    nflow_assert_unique_keys(OUTcropcropdis, c("YEMF", "G"), "Cropland crop-N recovery grid output")
+    nflow_assert_unique_keys(OUTcroppasdis, c("YEMF", "G"), "Pasture crop-N recovery grid output")
+    nflow_assert_unique_keys(OUTresdis, c("YEMF", "G"), "Residue-N recovery grid output")
     ratio_df <- Inputdis %>%
       select(G, YEMF, Input) %>%
       left_join(
@@ -1799,6 +1931,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
         )
       ) %>%
       select(G, YEMF, f)
+    nflow_assert_unique_keys(ratio_df, c("YEMF", "G"), "NUE limiter ratio grid")
 
     OUTcropdis <- OUTcropdis %>%
       left_join(ratio_df, by = c("G", "YEMF")) %>%
@@ -1855,7 +1988,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
   full_join(OUTgasdis,  by = c("G", "YEMF")) %>%
   full_join(OUTresdis,  by = c("G", "YEMF"))
 
-    OUTleadis[is.na(OUTleadis)] <- 0
+    OUTleadis <- nflow_replace_numeric_na(OUTleadis)
 
     OUTleadis <- OUTleadis %>%
       mutate(
@@ -1871,7 +2004,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       full_join(OUTcroppasdis, by = c("G", "YEMF")) %>%
       full_join(OUTgaspasdis,  by = c("G", "YEMF"))
 
-    OUTleapasdis[is.na(OUTleapasdis)] <- 0
+    OUTleapasdis <- nflow_replace_numeric_na(OUTleapasdis)
 
     OUTleapasdis <- OUTleapasdis %>%
       mutate(
@@ -1886,7 +2019,7 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
     OUTleacropdis <- OUTleadis %>%
       full_join(OUTleapasdis, by = c("G", "YEMF")) 
 
-    OUTleacropdis[is.na(OUTleacropdis)] <- 0
+    OUTleacropdis <- nflow_replace_numeric_na(OUTleacropdis)
 
     OUTleacropdis <- OUTleacropdis %>%
       mutate(
@@ -1899,7 +2032,9 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
       summarise(OUTleacrop = sum(OUTleacrop))
 
 #NH3 other loss
-    NH3_loss1 <- final_df %>%
+    # Keep the regional/livestock-species totals before global aggregation so
+    # that manure-management NH3 can be allocated to the livestock grid.
+    NH3_loss1_by_group <- final_df %>%
       group_by(R, slnum) %>%
       summarise(ManureStable = sum(Weight)*365*0.4/1000, .groups = "drop") %>% #1000kg #other loss
       ungroup() %>%
@@ -1953,11 +2088,27 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
         slnum == 8 & R %in% c("XE25", "XER")~ ManureStable * (1-0.64)*(0.83+0.82),
         slnum == 8 & R %in% c("BRA", "XLM", "XAF", "XNF", "XME", "CHN", "CIS", "JPN", "TUR", "XSA", "IND", "XSE", "XOC")~ ManureStable * (1-0.64)*0.82,
         TRUE ~ NA_real_ 
-      )) %>%
-      summarise(ManureStable = sum(ManureStable)/1000000000)  #Tg
+      ))
+    if (any(!is.finite(NH3_loss1_by_group$ManureStable) |
+            NH3_loss1_by_group$ManureStable < 0)) {
+      stop("Manure-management NH3 coefficients produced invalid values.")
+    }
+    NH3_loss1 <- NH3_loss1_by_group %>%
+      summarise(ManureStable = sum(ManureStable)/1000000000)  #Tg N yr-1
+    NH3_loss1dis <- nflow_allocate_group_loss_to_grid(
+      livestock = final_df,
+      group_loss = NH3_loss1_by_group,
+      grid_map = livestock_grid_map,
+      loss_column = "ManureStable",
+      output_column = "NH3_MMS_TgN_yr",
+      year = YEAR,
+      scenario = SCENARIOset
+    )
 
 
-    NH3_loss2 <- final_df %>%
+    # Direct-excretion NH3 is calculated separately from the manure-management
+    # loss and allocated with the same target-year livestock distribution.
+    NH3_loss2_by_group <- final_df %>%
       group_by(R, slnum) %>%
       summarise(ManureStable = sum(Weight)*365*0.4/1000, .groups = "drop") %>% #kg #other loss
       ungroup() %>%
@@ -1999,10 +2150,74 @@ SCENARIOset2 <- if (SCENARIOset == "SSP2_BaU_NoCC") {
         slnum == 7 ~ ManureStable * (1-0.64)*0,
         slnum == 8 ~ ManureStable * (1-0.64)*0,
         TRUE ~ NA_real_ 
-      )) %>%
-      summarise(ManurePas = sum(ManureStable)/1000000000)  #Tg 
+      ))
+    if (any(!is.finite(NH3_loss2_by_group$ManureStable) |
+            NH3_loss2_by_group$ManureStable < 0)) {
+      stop("Direct-excretion NH3 coefficients produced invalid values.")
+    }
+    NH3_loss2 <- NH3_loss2_by_group %>%
+      summarise(ManurePas = sum(ManureStable)/1000000000)  #Tg N yr-1
+    NH3_loss2dis <- nflow_allocate_group_loss_to_grid(
+      livestock = final_df,
+      group_loss = NH3_loss2_by_group,
+      grid_map = livestock_grid_map,
+      loss_column = "ManureStable",
+      output_column = "NH3_direct_TgN_yr",
+      year = YEAR,
+      scenario = SCENARIOset
+    )
 
     NH3_loss_total <- NH3_loss1[1,1]+NH3_loss2[1,1]
+
+    # GEOS-Chem CEDS feedback fields.  OUTgasdis_NOx is the model's combined
+    # NOx+N2O nitrogen pool; only its 5/14 NOx-N share belongs in CEDS NO_agr.
+    # N2O (9/14) is deliberately excluded.  Agricultural NH3 includes soil,
+    # manure-management-system, and direct-excretion volatilisation.
+    OUTgasdis_NO_agriculture <- OUTgasdis_NOx %>%
+      transmute(
+        G = as.character(G),
+        YEMF = as.integer(as.character(YEMF)),
+        SCENARIO = as.character(SCENARIO),
+        OUTgasgrid = as.numeric(OUTgasgrid) * 5 / 14
+      )
+
+    OUTgasdis_NH3_agriculture <- bind_rows(
+      OUTgasdis_NH3 %>%
+        transmute(
+          G = as.character(G),
+          YEMF = as.integer(as.character(YEMF)),
+          SCENARIO = as.character(SCENARIO),
+          OUTgasgrid = as.numeric(OUTgasgrid)
+        ),
+      NH3_loss1dis %>%
+        transmute(G, YEMF, SCENARIO, OUTgasgrid = NH3_MMS_TgN_yr),
+      NH3_loss2dis %>%
+        transmute(G, YEMF, SCENARIO, OUTgasgrid = NH3_direct_TgN_yr)
+    ) %>%
+      group_by(G, YEMF, SCENARIO) %>%
+      summarise(OUTgasgrid = sum(OUTgasgrid), .groups = "drop")
+
+    nflow_check_emission_total <- function(actual, expected, label,
+                                            tolerance = 1e-10) {
+      scale <- max(1, abs(expected))
+      if (!is.finite(actual) || !is.finite(expected) ||
+          abs(actual - expected) > tolerance * scale) {
+        stop(label, " failed its mass-balance check: expected ", expected,
+             ", obtained ", actual, ".")
+      }
+      invisible(TRUE)
+    }
+    nflow_check_emission_total(
+      sum(OUTgasdis_NO_agriculture$OUTgasgrid),
+      sum(OUTgasdis_NOx$OUTgasgrid) * 5 / 14,
+      "Agricultural NO grid"
+    )
+    nflow_check_emission_total(
+      sum(OUTgasdis_NH3_agriculture$OUTgasgrid),
+      sum(OUTgasdis_NH3$OUTgasgrid) +
+        NH3_loss1$ManureStable + NH3_loss2$ManurePas,
+      "Agricultural NH3 grid"
+    )
     
 # Feed N amount
     FAO_feed <- read_csv("../data/FAOSTAT_feed.csv") %>% #t
